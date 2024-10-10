@@ -5,7 +5,7 @@ contains:
 1. Copies of the Rhodium DMS gRPC proto files
 2. Python scripts and helper functions for working with image data stored in the rhodium DMS
 
-##Folder structure
+## Folder structure
 
 - library - supporting and reference files for us in development
 - library/protos - copies of the proto files for the Rhodium DMS gRPC server
