@@ -1,5 +1,5 @@
 #############################################################
-# gRPC python test client helper functions
+# gRPC python helper functions
 # -----------------------------------------------------------
 # Joachim de Fourestier, Jafar J. Jaeger
 #############################################################
@@ -7,13 +7,11 @@
 # built-in modules
 import sys
 import os
-import time
-from datetime import datetime
 import uuid
-import json
+import logging
+from datetime import datetime
 from pathlib import Path
 import threading
-import configparser
 
 # 3rd party modules
 import numpy as np
@@ -30,16 +28,28 @@ import grpc
 import protos_py.RhodiumAcquisition_pb2 as RhodiumAcquisition
 import protos_py.RhodiumDataModel_pb2 as RhodiumDataModel
 import protos_py.RhodiumDataModelCommon_pb2 as RhodiumCommon
-import protos_py.RhodiumDataModel_pb2_grpc as RhodiumDataModel_grpc  # noqa: 401
-import protos_py.RhodiumNotification_pb2 as RhNotifications  # noqa: 401
 import protos_py.RhodiumNotification_pb2_grpc as RhNotifications_grpc
+import protos_py.RhodiumNotification_pb2 as RhNotifications  # noqa: 401
+import protos_py.RhodiumDataModel_pb2_grpc as RhodiumDataModel_grpc  # noqa: 401
 
 G_Logger = None
+G_LogPath = None
 
 G_DMS_CONNECTION_STRING = "localhost:50051"
 G_GRPC_TIMEOUT_SECONDS = 300.0
 
 G_DEFAULT_DISPLAY_IMAGES_TIMEOUT_MS = 1000
+
+
+def GenerateNewClientId():
+    '''
+    Generates a new clientIdentifier to be used with Rhodium gRPC services.
+
+    Returns:
+        ClientIdentifier: the client id object.
+    '''
+    clientId = RhodiumCommon.ClientIdentity(uid=str(uuid.uuid4()), version='1.0')
+    return clientId
 
 
 def GetBitmapById(bitmapId, dms_stub, clientId):
@@ -246,7 +256,7 @@ def SaveAcquisitionToFile(acquisitionId, dms_stub, clientId, path):
         SaveImageBufferToFile(buffer=buffer, filepath=path)
 
 
-def displayAcquisition(acquisitionId, dms_stub, clientId, name, saveToFile=True):
+def displayAcquisition(acquisitionId, dms_stub, clientId, name, saveToFile=False):
     '''
     Displays an acquisition image from the DMS given the acquisition ID
  
@@ -274,6 +284,35 @@ def displayAcquisition(acquisitionId, dms_stub, clientId, name, saveToFile=True)
     cv2.imshow(winname=name, mat=buffer)
 
 
+def displayAcquisitionAndWait(acquisitionId, dms_stub, clientId, name, saveToFile=False, waitForUserMilliseconds=0):
+    '''
+    Displays an acquisition image from the DMS given the acquisition ID.
+    This is the same as displayAcquisition() but waits for a timeout, key press, or window to be closed.
+ 
+    Args:
+        acquisitionId (str): The acquisition's element id.
+        dms_stub : the Rhodium DMS GRPC stub.
+        clientId (ClientIdentity): the grpc client id object.
+        name (str): The name or title of the image display window.
+        saveToFile (bool): whether to save the image to a file or not. Files with the same name WILL be replaced.
+        waitForUserMilliseconds (int): The time to wait (for a key or closing the windows)
+            before dimissing all image display windows. Use 0 to wait indefinitely.
+    '''
+    
+    displayAcquisition(
+        acquisitionId=acquisitionId,
+        dms_stub=dms_stub,
+        clientId=clientId,
+        name=name,
+        saveToFile=saveToFile)
+
+    # wait for the user to close the window with a timeout
+    cv2.waitKey(waitForUserMilliseconds)
+
+    # destroy/close any open image windows
+    cv2.destroyAllWindows()
+
+
 def ImageFromPIL2CV(image):
     '''
     Converts a PIL image object to a usable object for open-cv python.
@@ -288,89 +327,19 @@ def ImageFromPIL2CV(image):
     return opencvImage
 
 
-def GetOrCreateDefaultProjectWithId(dms_stub, clientId):
-    '''
-    Gets the default project from the DMS. If none is found, one is created.
-    This is done based on a project Id that is saved to a file if a project was already created before.
- 
-    Args:
-        dms_stub : the Rhodium DMS GRPC stub.
-        clientId (ClientIdentity): the grpc client id object.
- 
-    Returns:
-        str: the DMS project id.
-    '''
-    project_id = GetDefaultProjectId()
-
-    # check if the project exists in the DMS
-    if project_id is not None:
-        project_exists = checkIfProjectExists(project_id=project_id, dms_stub=dms_stub, clientId=clientId)
-        if project_exists:
-            printLog(f'Pre-existing default project was found in DMS with id={project_id}')
-        else:
-            # otherwise, we will create a new project.
-            project_id = None
-    
-    # check if we did get a project id. If not, we create a new project
-    if project_id is None:
-        project_id = CreateNewProject(dms_stub=dms_stub, clientId=clientId)
-        SaveDefaultProjectId(project_id)
-
-    # if something failed above, log error and quit
-    if project_id is None:
-        printLog('ERROR: failed to get or create default project.')
-        sys.exit()
-
-    # otherwise, we got a project and return its id
-    return project_id
-
-
-def GetOrCreateDefaultProjectWithName(dms_stub, clientId):
-    '''
-    Gets the default project that matches by name from the DMS.
-    If none is found, one is created.
- 
-    Args:
-        dms_stub : the Rhodium DMS GRPC stub.
-        clientId (ClientIdentity): the grpc client id object.
- 
-    Returns:
-        str: the DMS project id.
-    '''
-    global G_DEFAULT_PROJECT_NAME
-
-    # attempt to get existing project by name if available
-    project_id = GetProjectIdByName(project_name=G_DEFAULT_PROJECT_NAME, dms_stub=dms_stub, clientId=clientId)
-
-    # check if we did get a project. If not, we create a new project
-    if project_id is None:
-        project_id = CreateNewProject(dms_stub=dms_stub, clientId=clientId)
-    else:
-        printLog(f'Prexisting default project was found in DMS with name="{G_DEFAULT_PROJECT_NAME}" id={project_id}')
-
-    # if something failed above, log error and quit
-    if project_id is None:
-        printLog('ERROR: failed to get or create default project.')
-        sys.exit()
-
-    # otherwise, we got a project and return its id
-    return project_id
-
-
-def CreateNewProject(dms_stub, clientId):
+def CreateNewProject(project_name, dms_stub, clientId):
     '''
     Creates a new project in the DMS and returns the project id of the created project.
  
     Args:
+        project_name : the name of the project.
         dms_stub : the Rhodium DMS GRPC stub.
         clientId (ClientIdentity): the grpc client id object.
  
     Returns:
         str: the DMS project id.
     '''
-    global G_DEFAULT_PROJECT_NAME
-    printLog('Creating project...')
-    project_name = G_DEFAULT_PROJECT_NAME
+    printLog(f'Creating project with name "{project_name}"...')
     project = RhodiumDataModel.ElementBasics(client_id=clientId, type=RhodiumDataModel.ElementType.ELEMENT_PROJECT, name=project_name)
     result = dms_stub.AddElement(project, timeout=G_GRPC_TIMEOUT_SECONDS)
 
@@ -407,6 +376,36 @@ def checkIfProjectExists(project_id, dms_stub, clientId):
     return False
 
 
+def GetProjectList(dms_stub, clientId):
+    '''
+    Gets a list of the existing projects in the DMS.
+    Each item in the list has the following properties:
+    - id : the project id string
+    - name : the name of the project element
+    - metadata : json metadata
+ 
+    Args:
+        dms_stub : the Rhodium DMS GRPC stub.
+        clientId (ClientIdentity): the grpc client id object.
+ 
+    Returns:
+        list: the list of projects found. Empty list otherwise.
+    '''
+
+    projects = []
+
+    # goes through the list of projects and them to a list.
+    request = RhodiumAcquisition.BasicIdentifier(client_id=clientId)
+    for element in dms_stub.GetProjectStream(request):
+        if (element.type == RhodiumDataModel.ElementType.ELEMENT_PROJECT):
+            projects.append({
+                "id": element.self.element_id,
+                "name": element.self.name,
+                # "metadata": element.self.json_metadata,
+            })
+    return projects
+
+
 def GetProjectIdByName(project_name, dms_stub, clientId):
     '''
     Gets the first project with a matching name in the DMS returns the project ID.
@@ -428,9 +427,37 @@ def GetProjectIdByName(project_name, dms_stub, clientId):
     return None
 
 
+def setupLogger(logPath, loggerName=__name__, logLevel=logging.NOTSET, logFormat='%(message)s'):
+    '''
+    Sets up a logger to print and save log entries to file if logging is needed.
+    Defines both G_Logger and G_LogPath.
+
+    Args:
+        logPath: the file path to write log entries to.
+        loggerName: the name or id of the logger.
+        logLevel: the logging level, see https://docs.python.org/3/library/logging.html
+        logFormat: the log message formating.
+    '''
+    global G_Logger
+    global G_LogPath
+
+    if G_Logger is None:
+        G_Logger = logging.getLogger(loggerName)
+        G_LogPath = logPath
+        logging.basicConfig(
+            filename=logPath,
+            format=logFormat,
+            level=logLevel)
+    else:
+        y = colorama.Fore.YELLOW
+        z = colorama.Fore.RESET
+        printLog(f'{y}[WARNING]{z} Logger "{loggerName}" is already setup at path "{G_LogPath}".')
+
+
 def printLog(msg, doPrint=True, skipTimestamp=False):
     '''
     Prints the given string and logs it if a logger is defined (G_Logger global var).
+    You can use setupLogger() to define a logger.
     This is the "main" print function, please use this instead of print() whenever possible.
 
     Args:

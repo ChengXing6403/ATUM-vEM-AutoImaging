@@ -10,6 +10,8 @@ contains:
 - library - supporting and reference files for us in development
 - library/protos - copies of the proto files for the Rhodium DMS gRPC server
 - python - all python development files
-- python/protos_py - auto-generated python wrappers for the gRPC proto files.  Generate this with build_protos_2_py.bat
+- python/protos_py - auto-generated python wrappers for the gRPC proto files.  Generate this with `build_protos_2_py.bat`.
 
-
+## Setting up gRPC-Python
+1. Use `python -m pip install -r requirements.txt` to ensure you have the required modules installed.
+2. Generate gRPC python wrapper code by running `build_protos_2_py.bat`

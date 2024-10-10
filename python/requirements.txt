@@ -1,0 +1,7 @@
+colorama==0.4.6
+protobuf==4.25.3
+grpcio==1.62.0
+grpcio-tools==1.62.0
+numpy==1.26.4
+opencv-python==4.9.0.80
+pillow==10.2.0
