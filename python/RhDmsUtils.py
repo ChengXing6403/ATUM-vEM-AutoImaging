@@ -151,6 +151,28 @@ def GetAquisitionAsImageBuffer(acquisitionId, dms_stub, clientId):
     return GetBitmapItemAsImageBuffer(bitmap=bitmap, dms_stub=dms_stub, clientId=clientId)
 
 
+def dtype_for_pixelType(pixelType):
+    '''
+    Gets the appropriate numpy datatype for the given pixel type / bit depth.
+
+    Args:
+        pixelType: the Rhodium DataModel Common PixelType.
+    
+    Returns:
+        The numpy dtype to use.
+    '''
+    pxType = RhodiumCommon.PixelType
+
+    if pixelType == pxType.RGB16 or pixelType == pxType.RGB16:
+        return np.uint16
+    elif pixelType >= pxType.RGB24:
+        return np.uint32
+    elif pixelType >= pxType.INT16:
+        return np.uint16
+    else:
+        return np.uint8
+
+
 def GetBitmapItemAsImageBuffer(bitmap, dms_stub, clientId):
     '''
     Gets the bitmap image in a buffer given a DMS bitmap item / element.
@@ -166,9 +188,10 @@ def GetBitmapItemAsImageBuffer(bitmap, dms_stub, clientId):
         return None
     # Prepare a buffer object to load in the pixel from all the blocks that form the image.
     # Similar to getting "tiles" to form a "mosaic"...
-    # We assuming images are 8-bit for now... to calculate the buffer/data size
+    # We need the pixel type or bit depth (e.g., 8-bit, 16, etc.) to allocate the buffer/data accordingly
+    np_dtype = dtype_for_pixelType(bitmap.details.pixel_type)
     imageSize = (bitmap.details.pixel_count_y, bitmap.details.pixel_count_x)
-    buffer = np.zeros(imageSize, dtype=np.uint8)
+    buffer = np.zeros(imageSize, dtype=np_dtype)
 
     # get the all blocks for the given bitmap ip and insert the image data into
     # our buffer accordingly (based on their position and dimensions)
@@ -177,7 +200,7 @@ def GetBitmapItemAsImageBuffer(bitmap, dms_stub, clientId):
         pixel_count_x=imageSize[1],
         pixel_count_y=imageSize[0])
     for block in dms_stub.DownloadBlocks(blockRequest):
-        nbuffer = np.frombuffer(block.pixel_data, dtype=np.uint8)
+        nbuffer = np.frombuffer(block.pixel_data, dtype=np_dtype)
         b_start_x = block.start_x
         b_start_y = block.start_y
         bpc_x = block.pixel_count_x

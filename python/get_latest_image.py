@@ -14,6 +14,11 @@ import RhDmsUtils as Rh
 
 G_CLIENT_ID = Rh.GenerateNewClientId()
 
+# Theoretical max of 16MB for DMS + 1 MB for header / extra metadata
+# probably only 13 to 16 bytes, but an extra 1 MB shouldn't hurt
+# We need to increase the gRPC message limit if we want to support 16bit images
+MAX_MESSAGE_LENGTH = 1024**2*17
+
 def main():
     global G_CLIENT_ID
 
@@ -24,7 +29,9 @@ def main():
         # We start with the DMS connection to setup a project and site in the DMS
         Rh.printStep(f'Connecting to Rhodium DMS at {Rh.G_DMS_CONNECTION_STRING}...')
 
-        with grpc.insecure_channel(Rh.G_DMS_CONNECTION_STRING) as dms_channel:
+        with grpc.insecure_channel(Rh.G_DMS_CONNECTION_STRING, options=[
+            ('grpc.max_receive_message_length', MAX_MESSAGE_LENGTH),
+        ]) as dms_channel:
 
             # setup DMS stub with given gRPC communication channel
             dms_stub = Rh.RhodiumDataModel_grpc.ModelManagementStub(dms_channel)
