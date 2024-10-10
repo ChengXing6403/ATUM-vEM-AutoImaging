@@ -1,0 +1,237 @@
+// Created  : 2022/06/2
+// Author   : Jafar Jaeger
+// <copyright file="RhodiumAcquisition.proto" company="Fibics Incorporated">
+//     Copyright (c) Fibics Incorporated. All rights reserved.
+// </copyright>
+
+syntax = "proto3";
+
+import "google/protobuf/timestamp.proto";
+import public "RhodiumDataModelCommon.proto";
+
+option csharp_namespace = "Rh.DMS";
+
+package rhodiumDataModel;
+
+// Used to identify an entity or element on the DMS in a service call.
+message BasicIdentifier
+{
+  // All communication from client to server needs to identify the client.
+  ClientIdentity client_id = 1;
+  string id = 2;
+}
+
+// Used to identify multiple entities or elements on the DMS in a service call.
+message BasicIdentifiers
+{
+  // All communication from client to server needs to identify the client.
+  ClientIdentity client_id = 1;
+  repeated string id = 2;
+}
+
+// This message is used to create a channel.
+message ChannelRequest
+{
+    // All communication from client to server needs to identify the client.
+    ClientIdentity client_id = 1;
+
+    // The owner of the channel.
+    string acquisition_id = 2;
+
+    // The channel basics
+    ChannelBasics channel = 3;
+}
+
+// This method is used to create a bitmap.
+message BitmapRequest
+{
+    // All communication from client to server needs to identify the client.
+    ClientIdentity client_id = 1;
+
+    // The channel owning the bitmap.
+    string channel_id = 2;
+
+    // The bitmap information.
+    BitmapBasics details = 3;
+    uint32 pyramid_level = 4;
+}
+
+message BlockUploadRequest
+{
+  // All communication from client to server needs to identify the client.
+  ClientIdentity client_id = 1;
+
+  // The bitmap that owns the block about to be uploaded.
+  string bitmap_id = 2;
+
+  // Th block information
+  Block block = 3;
+}
+
+message BlockDownloadRequest
+{
+  // All communication from client to server needs to identify the client.
+  ClientIdentity client_id = 1;
+
+  // The bitmap that owns the block(s) about to be downloaded.
+  string bitmap_id = 2;
+
+  // Define an area (rectangle) to fetch blocks from.
+  uint32 start_x = 3;
+  uint32 start_y = 4;
+
+  // Define the size of the bitmap you want.
+  uint32 pixel_count_x = 5;
+  uint32 pixel_count_y = 6;
+}
+
+// This message defines a basic bitmap characteristic.
+message BitmapBasics
+{
+  uint32 pixel_count_x = 1;
+  uint32 pixel_count_y = 2;
+  PixelType pixel_type = 3;
+  optional bool zero_is_invalid = 4;
+}
+
+// This message is used to fetch a bitmap details.
+// A bitmap can be present but incompletely uploaded.  A pyramid builder would be looking
+// for channels in the state ORIGINAL_COMPLETE, where they should then find an original_bitmap
+// that is level 0, and complete, and can set the channel status to pyramids_building and
+// start building and uploading pyramid bitmaps.
+message BitmapDetails
+{
+    string bitmap_id = 1;
+    BitmapBasics details = 2;
+    uint32 pyramid_level = 3;
+    bool upload_complete = 4;
+    uint32 block_size = 5;
+}
+
+message LineStart
+{
+  google.protobuf.Timestamp timestamp = 1;
+  uint32 line_start = 2;
+}
+
+// This message is used to create a channel.
+message ChannelBasics
+{
+  string sensor_type = 1;
+  // All bitmaps in the channel must respect the channel block size, and the
+  // channel block size must respect the server min and max.
+  uint32 block_size = 2;
+  BitmapBasics base_details = 3;
+  // Json metadata can be set on creation of a channel. However, it can only be set once.
+  // json metadata would be empty if not set.
+  // It must be a valid json and the field names must not contain underscore.
+  string json_metadata = 4;
+}
+
+// This message is used to fetch a channel.
+message ChannelDetails
+{
+  string channel_id = 1;
+  ChannelBasics base = 2;
+
+  // Status of the channel.
+  ChannelStatus status = 3;
+
+  // When the channel original is completed, this would contain the list of
+  // timestamp <-> line numbers of the stripes that created the original bitmap.
+  repeated LineStart line_starts = 4;
+
+  // The bitmaps associated with the channel. The first bitmap if exists is the original bitmap.
+  repeated BitmapDetails bitmaps = 5;
+}
+
+// This message defines a block of pixel data which is part of a bitmap.
+message Block
+{
+  // everything is zero indexed from the top left corner.  The (0, 0) block
+  // starts with the (0, 0) pixel in and is in the top left corner of the bitmap
+  // the pixel counts MUST be the block size or smaller.
+  uint32 pixel_count_x = 1;
+  uint32 pixel_count_y = 2;
+  uint32 start_x = 3;
+  uint32 start_y = 4;
+
+  // Pixel type can never vary from the bitmap, so this is redundant, but good to make sure
+  // everyone is on the same page!
+  PixelType pixel_type = 7;
+
+  // the actual pixel data for the block, of size count_x * count_y * pixel_size.
+  bytes pixel_data = 8;
+}
+
+// This message defines an acquisition stripe.
+// The start_x of a stripe must be zero for non live streaming strips.
+message Stripe
+{
+  // A stripe must belong to a non completed bitmap. It is an error to upload stripes to a bitmap that
+  // has been completed.
+  string channel_id = 1;
+
+  // The time the first pixel of this Strip was generated
+  google.protobuf.Timestamp timestamp = 2;
+
+  // Definition of the stripe placement
+  uint32 start_x = 3; // If this is not set, it's implied to be zero.
+  uint32 start_y = 4;
+  uint32 pixel_count_x = 5;
+  uint32 pixel_count_y = 6;
+
+  // Pixel type can never vary from the bitmap, so this is redundant, but good to make sure
+  // everyone is on the same page!
+  PixelType pixel_type = 7;
+
+  // the actual pixel data for the block, of size count_x * count_y * pixel_size.
+  bytes pixel_data = 8;
+
+  // For live streaming, the stripe is not expected to be persisted.
+  // It will be only broadcasted.
+  bool is_live_stream = 9;
+}
+
+message CompleteRequest
+{
+  // All communication from client to server needs to identify the client.
+  ClientIdentity client_id = 1;
+  string bitmap_id = 2;
+
+  // If true, then it is a assumed that this is a level 0 bitmap
+  // and its blocks will first be generated from stripes that must have
+  // been uploaded to the channel.
+  // Otherwise it assumes the blocks for this bitmap already exists.
+  bool from_stripes = 3;
+}
+
+// A collection of stripes together
+message Stripes
+{
+  repeated Stripe stripes = 1;
+}
+
+// A message for setting the channel status
+message ChannelStatusRequest
+{
+  // All communication from client to server needs to identify the client.
+  ClientIdentity client_id = 1;
+  string channel_id = 2;
+
+  // The new status to set the channel to
+  ChannelStatus status = 3;
+}
+
+// A message to represent a pair of channel and bitmap
+message ChannelBitmapPair
+{
+  string channel_id = 1;
+  string bitmap_id = 2;
+}
+
+// A message containing a list of channel bitmap pairs
+message ChannelBitmapPairs
+{
+  repeated ChannelBitmapPair pairs = 1;
+}

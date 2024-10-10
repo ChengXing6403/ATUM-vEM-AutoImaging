@@ -1,0 +1,160 @@
+// Created  : 2022/06/22
+// Author   : Jafar Jaeger
+// <copyright file="RhodiumNotification.proto" company="Fibics Incorporated">
+//     Copyright (c) Fibics Incorporated. All rights reserved.
+// </copyright>
+//
+// Version  : 0.4
+// Notes    : For review, not finalized
+
+syntax = "proto3";
+
+import "google/protobuf/empty.proto";
+import "RhodiumDataModelCommon.proto";
+import "RhodiumAcquisition.proto";
+import "RhodiumDataModel.proto";
+
+option csharp_namespace = "Rh.DMS";
+
+package rhodiumNotification;
+
+service NotificationManagement
+{
+    // Allows generic subscription to a notification that would broadcast notification messages.
+	rpc NotificationSubscribe(google.protobuf.Empty) returns (stream NotificationMessages);
+
+    // Allows a client to subscribe to notification events about whats changing through the grpc interface.
+	rpc NotificationClientSubscribe(rhodiumDataModel.ClientIdentity) returns (stream NotificationMessages);
+
+    // Perform notification with a custom message that is broadcast to all listeners
+	rpc Notify(NotificationMessage) returns (google.protobuf.Empty);
+
+	// Perform notification with a custom message that is broadcast to all listeners
+	rpc MultiNotify(NotificationMessages) returns (google.protobuf.Empty);
+
+	// Enable notifications for live stream image pixels from a specific client
+	rpc EnableLiveStreamNotifications(rhodiumDataModel.ClientIdentity) returns (rhodiumDataModel.BasicResponse);
+
+	// Disable notifications for live stream image pixels from a specific client
+	rpc DisableLiveStreamNotifications(rhodiumDataModel.ClientIdentity) returns (rhodiumDataModel.BasicResponse);
+
+    //Fetch the health status of the DMS server
+    rpc GetHealthStatus(google.protobuf.Empty) returns (HealthStatus);
+}
+
+// The overall type of a notification.
+enum NotificationType
+{
+    PROJECT_CREATED = 0;
+    PROJECT_MODIFIED = 1;
+    PROJECT_DELETED = 2;
+
+    PERSPECTIVE_CREATED = 3;
+    PERSPECTIVE_MODIFIED = 4;
+
+    PLACEABLE_CREATED = 6;
+    PLACEABLE_MODIFIED = 7;
+
+    ITEM_CREATED = 9;
+    ITEM_MODIFIED = 10;
+
+    CHANNEL_CREATED = 11;
+    BITMAP_CREATED = 12;
+    BLOCK_CREATED = 13;
+    STRIPE_CREATED = 14;
+
+    BITMAP_COMPLETED = 15;
+    CHANNEL_STATUS_CHANGED = 16;
+
+    CHILDREN_ADDED = 17;
+
+    CORRESPONDENCE_CREATED = 18;
+    CORRESPONDENCE_MODIFIED = 19;
+	
+	CHANNEL_MODIFIED = 20;
+	
+	REGION_CREATED = 21;
+	REGION_MODIFIED = 22;
+	
+	ELEMENT_DELETED = 23;
+	CHILD_ORDER_CHANGED = 24;
+	GEOMETRY_CHANGED = 25;
+	TRANSFORM_CHANGED = 26;
+	METADATA_CHANGED = 27;
+	NAME_CHANGED = 28;
+}
+
+// Health status
+enum HealthStatusType
+{
+    STATUS_OK = 0;
+    STATUS_DATABASE_ERROR = 1;
+}
+
+message NotificationMessage
+{
+    string source_client = 1; // The origin identifier for the notification. This must be set for client notifiers.
+    bool override_source_client = 2; // Whether the origin identifier should receive this notification when it is broadcast.
+
+    // Generic notification description.
+    NotificationType type = 3;
+    /////////////////////
+    // Note that this notification may be for either an element or entity..
+    //////////////////////////////////////////////////////
+
+    // Ignore this next element* fields if this is an entity type notification
+    // The type of element being notified.
+    optional rhodiumDataModel.Element element = 4;
+
+    // The type of element being notified.
+    optional rhodiumDataModel.ElementBasics element_basics = 5;
+
+    // For newly created elements, modified or deleted elements. The element id.
+    optional string element_id = 6;
+
+    // The fields of the element affected.
+    // If empty then the whole element should be checked. It may also mean a child was added so, check that first.
+    repeated int32 element_fields = 7;
+
+    // This area is for special use of the notification other than for an entity. When the notification
+    // type matched a channel, bitmap, block or strip. This area is invoked.
+    optional rhodiumDataModel.EntityType entity_type = 8;
+
+    // The parent id of whatever entity was created.
+    // For example, a channel's parent is Acquisition Item and a Bitmap parent is a Channel.
+    // Block parent is bitmap and so is a stripe parent.
+    optional string entity_parent_id = 9;
+
+    // The entity payload that was just created.
+    oneof entity
+    {
+        string error_message = 10;
+        rhodiumDataModel.ChannelDetails channel = 11;
+        rhodiumDataModel.BitmapDetails bitmap = 12;
+        rhodiumDataModel.Block block = 13;
+        rhodiumDataModel.Stripes stripes = 14;
+    }
+
+    // In the case of children added, this holds the basics of new children
+    repeated CreatedElement children = 17;
+
+    // For elements, if the name was modified, then this field would set and be true.
+    // The modified name would be in the element (field #4)
+    optional bool name_modified = 16;
+}
+
+message CreatedElement
+{
+    rhodiumDataModel.ElementBasics element = 1;
+    string element_id = 2;
+}
+
+message NotificationMessages
+{
+	repeated NotificationMessage notifications = 1;
+}
+
+message HealthStatus
+{
+    HealthStatusType status = 1;
+}

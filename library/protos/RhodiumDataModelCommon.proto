@@ -1,0 +1,167 @@
+// Created  : 2022/06/2
+// Author   : David Unrau, Jafar Jaeger
+// <copyright file="RhodiumDataModelCommon.proto" company="Fibics Incorporated">
+//     Copyright (c) Fibics Incorporated. All rights reserved.
+// </copyright>
+
+syntax = "proto3";
+
+option csharp_namespace = "Rh.DMS";
+
+package rhodiumDataModel;
+
+enum EntityType
+{
+    ENTITY_ERROR = 0;
+    ENTITY_CHANNEL = 1;
+    ENTITY_BITMAP = 2;
+    ENTITY_BLOCK = 3;
+    ENTITY_STRIPE = 4;
+}
+
+// A channel will progress from creation, where no pixel data is available, to
+// having the original bitmap uploaded but no pyramids, to having original and
+// pyramid data.  These state are progressive and exclusive, so ORIGINAL_INCOMPLETE
+// means there are no pyramids, and ORIGINAL_COMPLETE also means there are no pyramids,
+// and PYRAMIDS_BUILT means that the original is complete.
+enum ChannelStatus
+{
+  CHANNEL_ERROR = 0;
+  CHANNEL_ORIGINAL_INCOMPLETE = 1;
+  CHANNEL_ORIGINAL_COMPLETE = 2;
+  CHANNEL_PYRAMIDS_BUILDING = 3;
+  CHANNEL_PYRAMIDS_BUILT = 4;
+}
+
+// BGR and BGRA should not be allowed?  You need to convert on upload if you have these?
+// Pixel sizes are not given numerically anywhwere but are:
+// INT8 = 8 bits/pixel
+// INT16 = 16 bits/pixel
+// RGB24 = 24 bpp
+// RGBA32 = 32 bpp
+enum PixelType
+{
+  Unknown = 0;
+  INT8 = 1;
+  INT16 = 2;
+  RGB24 = 3;
+  BGR24 = 4;
+  RGBA32 = 5;
+  ABGR32 = 6;
+  RGB16 = 7;
+  BGR16 = 8;
+}
+
+enum ResponseStatus
+{
+  FAIL = 0;
+  SUCCESS = 1;
+}
+
+message BasicResponse
+{
+  ResponseStatus status = 1;
+  string message = 2;
+}
+
+// when you create an element, you add it with just a name, and if the add succeeds,
+// the id of the new element comes back to you in the server response.  Otherwise,
+// status will be FAIL and details in the message.
+message CreateResponse
+{
+  ResponseStatus status = 1;
+  // when you create an element, this server response tells you the DMS-unique id of the new element
+  string element_id = 2;
+  string message = 3;
+}
+
+// Transforms will be sent as a list of 16 doubles, in row order (like pixels in an image are normally ordered,
+// so, r0c0, r0c1, r0c2, r0c3, r1c0, .. r3c3).
+//
+// Do we want Transform to be named as well, or is a guid enough?
+message Transform
+{
+  string guid = 1;
+  repeated double matrix_values = 2;
+}
+
+// Identifier for a client. All communication from client to server must identify the client and its version.
+message ClientIdentity
+{
+	string uid = 1;
+	string version = 2;
+}
+
+// 2 dimentional vertex
+message Vertex2
+{
+	double x = 1;
+	double y = 2;
+}
+
+////////////// GEOMETRY TYPE /////////////////////////
+enum GeometryType
+{
+    GEOMETRY_TYPE_ERROR = 0;
+	GEOMETRY_TYPE_RECTANGLE = 1;
+	GEOMETRY_TYPE_OVAL = 2;
+	GEOMETRY_TYPE_PARALLELOGRAM = 3;
+	GEOMETRY_TYPE_TRAPEZOID = 4;
+	GEOMETRY_TYPE_POINT = 5;
+	GEOMETRY_TYPE_SINGLECONTOURPOLYGON = 6;
+}
+
+////////// REGION TYPE ///////////////////
+enum RegionType
+{
+	REGION_TYPE_ERROR = 0;
+	REGION_TYPE_GROUP = 1;
+	REGION_TYPE_ATLAS2D = 2;
+	REGION_TYPE_VOLUTOME = 3;
+	REGION_TYPE_ANNOTATION = 4;
+}
+
+// Details for a Geometry
+message WidthHeightDetails
+{
+	double width = 1;
+	double height = 2;
+}
+
+message ParallelogramDetails
+{
+	double width = 1;
+	double height = 2;
+	double offset = 3;
+}
+
+message TrapezoidDetails
+{
+	double top_width = 1;
+	double bottom_width = 2;
+	double height = 3;
+}
+
+message SingleContourPolygon
+{
+	repeated Vertex2 vertices = 1;
+}
+
+////////////// GEOMETRY /////////////////////////////
+// Standalone message for describing the geometry of a region
+message Geometry
+{
+    // Unique identifier for the geometry
+	string id = 1;
+	// The type of the Geometry
+	GeometryType type = 2;
+	// Details of the Geometry
+	oneof details
+	{
+		WidthHeightDetails width_height = 3;
+		ParallelogramDetails parallelogram = 4;
+		TrapezoidDetails trapezoid = 5;
+		SingleContourPolygon single_contour_polygon = 6;
+	}
+}
+

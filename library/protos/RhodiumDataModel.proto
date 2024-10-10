@@ -1,0 +1,459 @@
+// Created  : 2022/06/22
+// Author   : David Unrau
+// <copyright file="RhodiumDataModel.proto" company="Fibics Incorporated">
+//     Copyright (c) Fibics Incorporated. All rights reserved.
+// </copyright>
+//
+// Version  : 0.5
+// Notes    : For review, not finalized
+
+syntax = "proto3";
+
+import "google/protobuf/empty.proto";
+import "RhodiumAcquisition.proto";
+
+option csharp_namespace = "Rh.DMS";
+
+package rhodiumDataModel;
+
+service ModelManagement
+{
+  // The important server detail is the default block size.
+  // I don't know how to specify a call with no arguments, or maybe we should be doing sometihng different here?
+  rpc GetServerDetails(google.protobuf.Empty) returns (ServerDetails);
+
+  // Add an element to the DMS.  The element message includes the element type it
+  // is, and the parent element for the new element.  The server returns a success or failure.
+  //
+  // Example sequence - adding an acquisition to an existing project and perpective:
+  // 1. First add an AcquisitionItem to the project.
+  //
+  // Then, two independant branchs, A - complete the channels, bitmaps etc in the acquisition
+  // item, B - put the Acquisition item in a perspective.
+  //
+  // A1. Add the required ChannelItems to the project with the AcquisitionItem as their parent
+  // A2. Add a BitmapItem per channel with level = 0 and original = true
+  // A3. Start uploading blocks to the  Bitmaps
+  // A4. eventually set the bitmaps to complete
+  // A5. set the channels to ORIGINAL_COMPLETE - at this point the pyramid building should pick them up.
+  //
+  // B1. Add a placeable leaf placeable that has the correct initial transform, represents the acquisition,
+  //     and has an existing PlaceableGroup or Perspective as its parent.  At this point, viewers looking
+  //     at this perspective should pick up the new acquisition.
+  rpc AddElement(ElementBasics) returns (CreateResponse);
+
+  // Get an element from the DMS by identifier.
+  rpc GetElement(BasicIdentifier) returns (Element);
+
+  // Get all perspective in an element such as a project.
+  rpc GetPerspectiveStream(BasicIdentifier) returns (stream Element);
+
+  // Get all items in an element such as a project or a dataset item.
+  rpc GetItemStream(BasicIdentifier) returns (stream Element);
+
+  // Get all direct placeable children from a placeable group or a perspective.
+  rpc GetPlaceableStream(BasicIdentifier) returns (stream Element);
+
+  // Get all direct region children from a region group or a project
+  // Get all direct placeable children from a placeable group or a perspective.
+  rpc GetRegionStream(BasicIdentifier) returns (stream Element);
+
+  ////////////////// PROJECT SPECIFIC SERVICES /////////////
+  // Get all projects on the DMS
+  rpc GetProjects(ClientIdentity) returns (ElementIdentifiers);
+
+  // Stream a list of projects.
+  rpc GetProjectStream(ClientIdentity) returns (stream Element);
+
+  // Stream a list of correspondence.
+  rpc GetCorrespondenceStream(BasicIdentifier) returns (stream Element);
+
+  // Delete a project, causing the server to recurvisely delete all the items,
+  // placeables, bitmaps, etc. referenced by the project.
+  rpc DeleteProject(BasicIdentifier) returns (BasicResponse);
+
+  ////////////////////////////////////////////////////////////
+
+
+  /////////////////// DELETION SERVICES //////////////////////
+  rpc DeleteRegions(BasicIdentifiers) returns (BasicResponse);
+
+  ////////////////////////////////////////////////////////////
+
+  ///////////// ACQUISITION SPECIFIC SERVICES ////////////////
+  // This creates a channel on an acquisition item.
+  rpc AddChannel(ChannelRequest) returns (CreateResponse);
+
+  // This adds a bitmap to a channel
+  rpc AddBitmap(BitmapRequest) returns (CreateResponse);
+
+  // Uploads a block to a bitmap.
+  rpc UploadBlock(BlockUploadRequest) returns (BasicResponse);
+
+  // Flags a bitmap as completed.
+  // the upload client is responsible for telling the DMS when all the data for a
+  // bitmap is uploaded, so the DMS can change the status from incomplete to complete
+  // For level 0 bitmaps, the DMS could optionally compose the blocks if all stripes have
+  // been uploaded to the channel.
+  rpc CompleteBitmap(CompleteRequest) returns (BasicResponse);
+
+  // Uploads a stripe to a channel. Its only valid if the channel status is not original complete.
+  rpc UploadStripe(Stripe) returns (BasicResponse);
+
+  // Gets a channel identified by the channel id.
+  rpc GetChannel(BasicIdentifier) returns (ChannelDetails);
+
+  // Gets a stream of channels identified by the acquisition item.
+  rpc GetChannelStream(BasicIdentifier) returns (stream ChannelDetails);
+
+  // Gets  bitmap identified by the bitmap id.
+  rpc GetBitmap(BasicIdentifier) returns (BitmapDetails);
+
+  // Gets a stream of bitmaps identified by the channel id.
+  rpc GetBitmapStream(BasicIdentifier) returns (stream BitmapDetails);
+
+  // Gets blocks from a bitmap defined by a rectangle search area.
+  // The result blocks may be smaller or larger than the request.
+  // This method would return nothing if its input is faulty.
+  // You'd have to check the server logs to see what went wrong.
+  rpc DownloadBlocks(BlockDownloadRequest) returns (stream Block);
+
+  // Sets the status of a channel to a new value. The allowed values are dependent on
+  // the current channel status
+  rpc SetChannelStatus(ChannelStatusRequest) returns (BasicResponse);
+
+  //////////////////// UPDATE SERVICES ////////////////////////
+  // Updates the name of an element. Only placeable element names can be updated
+  rpc SetElementName(ElementUpdate) returns (BasicResponse);
+
+  // Updates the transform of an element. Only placeable element transforms can be updated
+  rpc SetElementTransform(ElementUpdate) returns (BasicResponse);
+
+  // Updates the metadata on an element.
+  // All placeables can be updated, but only items without existing metadata can be updated
+  rpc SetElementMetadata(ElementUpdate) returns (BasicResponse);
+
+  // Although a channel is not an element, the following rpc allows updating a channel
+  // metadata using matching element fields in ElementUpdate message.
+  // Note channel metadata can only be set once. If it was set during creation
+  // of the channel, it cannot be changed with this rpc. Its immutable.
+  rpc SetChannelMetadata(ElementUpdate) returns (BasicResponse);
+
+  // Updates the child order on elements that support re-ordering.
+  // Only regions can be updated.
+  rpc SetElementChildOrder(ElementUpdate) returns (BasicResponse);
+
+  // Update the Geometry of a region.
+  rpc SetRegionGeometry(ElementUpdate) returns (BasicResponse);
+
+  ////////////////////////////////////////////////////
+
+  /////////////////////// UTILITIES ////////////////////////
+
+  // For all projects on the DMS, this method will return a pair
+  // of channel and bitmap that are in the original-complete state.
+  rpc GetOriginalCompleteBitmaps(ClientIdentity) returns (ChannelBitmapPairs);
+
+  // Perform storage compaction if available on the data held by the DMS.
+  // The process might take a while and can only be triggered by one client at
+  // any time.
+  rpc CompactStorage(ClientIdentity) returns (BasicResponse);
+}
+
+//////////// GENERIC ///////////////
+message ServerDetails
+{
+  uint32 major_version = 1;
+  uint32 minor_version = 2;
+  double build_version = 3;
+
+  // All blocks uploaded will be this pixel count, square, other than the
+  // right and bottom edge blocks, or the single block for a bitmap smaller
+  // than the block size.
+  uint32 minimum_block_size = 8;
+  uint32 maximum_block_size = 9;
+
+  // Irrespective of the block size, the combination of the blocksize * blocksize * byte_per_pixel
+  // must not exceed the maximum block byte size.
+  uint32 maximum_block_byte_size = 10;
+}
+
+//////////// Element Messages /////////////
+enum ElementType
+{
+  ELEMENT_ERROR = 0;
+  ELEMENT_PROJECT = 1;
+  ELEMENT_PERSPECTIVE = 2;
+  ELEMENT_GROUP_PLACEABLE = 3;
+  ELEMENT_LEAF_PLACEABLE = 4;
+  ELEMENT_ACQUISITION_ITEM = 5;
+  ELEMENT_Z_STACK_ITEM = 6;
+  ELEMENT_SESSION_ITEM = 7;
+  ELEMENT_CUT_ITEM = 8;
+  ELEMENT_MOSAIC_ITEM = 9;
+  ELEMENT_OVERLAP_CORRESPONDENCE = 10;
+  ELEMENT_GENERIC_ITEM = 11;
+  ELEMENT_DCFI_CONTAINER_ITEM = 12;
+  ELEMENT_LEAF_REGION = 13;
+  ELEMENT_GROUP_REGION = 14;
+  ELEMENT_FIXTURE_ITEM = 15;
+}
+
+// All data model elements will have a name and guid, so where
+// we need to identify any element, we can use a named message.
+message ElementIdentifier
+{
+  // The name of the element.
+  string name = 1;
+
+  // The id of the element.
+  string element_id = 2;
+}
+
+// A list of elements
+message ElementIdentifiers
+{
+  repeated ElementIdentifier elements = 1;
+}
+
+// This message is used for fetching data model elements other than sub-elements of an acquisition item.
+message Element
+{
+  // This contains the name and id of the element.
+  ElementIdentifier self = 1;
+
+  // The element type here must match the details that are populated, or
+  // the message is invalid.
+  ElementType type = 2;
+
+  string parent_id = 3;
+
+  // Optional json_metadata
+  optional string json_metadata = 17;
+
+  // Optional child order
+  // The ordering of the element in its parent. Only useful for Regions at this time.
+	optional uint64 child_order = 19;
+
+  // These are the bits that are different for the different elment types.
+  oneof details
+  {
+    string error_message = 5;
+    Placeable placeable = 8;
+    AcquisitionItemDetails acquisition = 9;
+    ZStackItem z_stack = 10;
+    SessionItem session = 11;
+	  MosaicItem mosaic = 13;
+    OverlapCorrespondence overlap_correspondence = 14;
+    GenericItem generic_item = 15;
+	  DcfiContainerItem dcfi_container = 16;
+	  Region region = 18;
+    FixtureItem fixture = 20;
+  }
+}
+
+// This message is used for creating elements other than the sub-elements of an acquisition item.
+message ElementBasics
+{
+  // All communication from client to server needs to identify the client.
+  ClientIdentity client_id = 1;
+
+  // The name of the element.
+  string name = 2;
+
+  // The identifier for the parent.
+  string parent_id = 3;
+
+  // The element type here must match the details that are populated, or
+  // the message is invalid.
+  ElementType type = 4;
+
+  // (optional) json metadata
+  // json metadata is mandatory for Generic Items
+  optional string json_metadata = 9;
+
+  // Optional child order
+  // The ordering of the element in its parent. Only useful for Regions at this time.
+	optional uint64 child_order = 15;
+
+  // These are the bits that are different for the different elment types.
+  oneof details
+  {
+    Placeable placeable = 5;
+    AcquisitionItemBasics acquisition = 6;
+    ZStackItem z_stack = 7;
+    SessionItem session = 8;
+	  MosaicItem mosaic = 10;
+    OverlapCorrespondence overlap_correspondence = 11;
+    GenericItem generic = 12;
+	  DcfiContainerItem dcfi_container = 13;
+	  Region region = 14;
+    FixtureItem fixture = 16;
+  }
+}
+
+/////////////// PROJECT /////////////
+// currently a project is just an identifier with a list of items and a list or perspectives.
+message ItemIdentifier
+{
+  ElementIdentifier item = 1;
+  ElementType item_type = 2;
+}
+
+//////////////// PERSPECTIVE /////////////
+// a perspective is just an identifier with a list of root placeables
+message PlaceableIdentifier
+{
+  ElementIdentifier placeable = 1;
+  ElementType placeable_type = 2;
+}
+
+/////////////// CORRESPONDENCE ///////////
+// A correspondence is an identifier with a type.
+message CorrespondenceIdentifier
+{
+  ElementIdentifier correspondence = 1;
+  ElementType correspondence_type = 2;
+}
+
+
+/////////////// PLACEABLES /////////////
+// PlaceableGroup and PlaceableLeaf will be represented by the Placeable message, with the type enum
+// giving the specifics.  Trees are build on addition of elements by specifying the parent from the child.
+// So, to build a group with a number of children, you would:
+// 1. Add the group first
+// 2. Add the children next, each identifying the group as the parent.
+// You do it in this order, as it is legal to add a placeable element with no children, but it
+// is not legal to add a placeable element with no parent.
+message Placeable
+{
+  // Represents must be set for a leaf, and is optional for a group.  The
+  // target of represents must be an ItemElement.
+  string represents_id = 4;
+
+  // The transform will be assumed to be identity if not set
+  Transform placement_transform = 5;
+}
+
+// This message is used to update common properties on elements
+message ElementUpdate
+{
+  // All communication from client to server needs to identify the client.
+  ClientIdentity client_id = 1;
+
+  // Unique identifier of the element
+  string element_id = 2;
+
+  oneof update
+  {
+    // Set this field for updating the name of an element with an appropraite service
+    string name = 3;
+
+    // Set to update the placement transform on an element
+    Transform placement_transform = 4;
+
+    // Set to update the metadata on an element.
+    string json_metadata = 5;
+
+	// Set the child order of an element.
+	uint64 child_order = 6;
+
+	// Set to update the geometry of a region
+	Geometry geometry = 7;
+  }
+}
+
+/////////////////////// ACQUISITION ITEM ////////////////
+// This is the encapsulation of a microscope image.  More metadata will be added here, but the critical aspects
+// are the meta-data based initial/default placement, and the list of 1 or more channels.  On creation,
+// you don't specify the channels, you add them later with the acquisition as the parent, and the DMS will
+// hook them up.
+message AcquisitionItemDetails
+{
+  Transform default_placement = 1;
+
+  // Channels are part of an acquisition. List of the ids of channels in this acquisition
+  repeated string channel_ids = 2;
+}
+
+// This message is used when creating a new acquisition item.
+// On creation, acquisition items have no channel.
+message AcquisitionItemBasics
+{
+  Transform default_placement = 1;
+}
+
+///////////////////// Z STACK ITEM ///////////////
+// The z stack must be created before any item is added.
+// AddElement can be used to add an item to the ZStack. Only
+// a cut item can be added to a z stack
+// GetItemStream can be used to retrive the items in the ZStack
+message ZStackItem
+{
+  Transform default_placement = 5;
+}
+
+//////////////////// MOSAIC ITEM ///////////////
+// A mosaic item contains 0 or more acquisition items.
+message MosaicItem
+{
+	Transform default_placement = 2;
+}
+
+///////////////////// SESSION ITEM ///////////////
+message SessionItem
+{
+  // describe the system that is acquiring or uploading that created this sesssion.
+  string system_identifier = 1;
+
+  Transform default_placement = 3;
+}
+
+//////////////////// OVERLAP CORRESPONDENCE /////////////////
+// This message is used for creating an overlap correspondence.
+message OverlapCorrespondence
+{
+  // The id of the origin placeable
+  string origin_id = 1;
+
+  // The id of the destination placeable.
+  string destination_id = 2;
+}
+
+////////////////// GENERIC ITEM /////////////////////
+message GenericItem
+{
+  // Placement transform
+  Transform default_placement = 2;
+}
+
+//////////////// DCFI CONTAINER ITEM /////////////////
+// A DCFI Container Item which contains zero or more Acquisitions
+message DcfiContainerItem
+{
+	// Count of the total frames expected in the container when its finished
+	uint32 frame_count = 4;
+
+}
+
+//////////////////// REGIONS ///////////////////////////
+// A Region which represents a RegionLeaf and RegionGroup. It contains
+// common details between a region leaf and group
+message Region
+{
+	// Placement of the region
+	Transform placement = 1;
+
+	// The type of the region
+	optional RegionType type = 3;
+
+	// Optional geometry of a RegionLeaf
+	optional Geometry geometry = 4;
+}
+
+////////////////// FIXTURE ITEM /////////////////////
+message FixtureItem
+{
+  // Placement transform
+  Transform default_placement = 1;
+}
