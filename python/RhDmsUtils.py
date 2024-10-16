@@ -38,6 +38,11 @@ G_LogPath = None
 G_DMS_CONNECTION_STRING = "localhost:50051"
 G_GRPC_TIMEOUT_SECONDS = 300.0
 
+# Theoretical max of 16MB for DMS + 1 MB for header / extra metadata
+# probably only 13 to 16 bytes, but an extra 1 MB shouldn't hurt
+# We need to increase the gRPC message limit if we want to support 16bit images
+G_GRPC_MAX_MESSAGE_LENGTH = 1024**2*17
+
 G_DEFAULT_DISPLAY_IMAGES_TIMEOUT_MS = 1000
 
 
@@ -50,6 +55,31 @@ def GenerateNewClientId():
     '''
     clientId = RhodiumCommon.ClientIdentity(uid=str(uuid.uuid4()), version='1.0')
     return clientId
+
+
+def Open_gRPC_connection_to_DMS(connectionString=None, supportLargeImages=True):
+    '''
+    Opens a gRPC connection to the DMS.
+
+    Args:
+        connectionString (str): the connection string, e.g. 127.0.0.1:50051
+        supportLargeImages (bool): Whether large or 16 bit image support is required.
+            Reserves a larger gRPC max message length.
+    
+    Returns:
+        The gRPC channel.
+    '''
+    global G_DMS_CONNECTION_STRING
+    global G_GRPC_MAX_MESSAGE_LENGTH
+    
+    opts = None
+
+    if connectionString is None:
+        connectionString = G_DMS_CONNECTION_STRING
+    if supportLargeImages:
+        opts = [('grpc.max_receive_message_length', G_GRPC_MAX_MESSAGE_LENGTH),]
+
+    return grpc.insecure_channel(connectionString, options=opts)
 
 
 def GetBitmapById(bitmapId, dms_stub, clientId):
