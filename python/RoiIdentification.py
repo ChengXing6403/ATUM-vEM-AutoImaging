@@ -6,14 +6,14 @@
 # Yasamin Sartipi
 # Started: October 28, 2024
 #############################################################
+from fix_imports import *
+import RhDmsUtils as Rh
 
 import json
 import sys
 import cv2
 import grpc
-import RhDmsUtils as Rh
 
-from fix_imports import *
 from PIL import Image
 
 G_CLIENT_ID = Rh.GenerateNewClientId()
@@ -26,8 +26,6 @@ def main():
     global G_CLIENT_ID
 
     try:
-        Rh.printStep(f'Connecting to Rhodium DMS at {Rh.G_DMS_CONNECTION_STRING}...')
-
         # get Acquisition id
         acqId = sys.argv[1]
         #acqId ="671ab29c52a4ea023609275b"
