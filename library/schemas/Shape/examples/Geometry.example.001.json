@@ -1,0 +1,26 @@
+{
+  "Rectangle": {
+    "Offset": {
+      "X": {
+        "Unit": "m",
+        "Value": 0.0
+      },
+      "Y": {
+        "Unit": "m",
+        "Value": 0.0
+      }
+    },
+    "Rotation": {
+      "Unit": "rad",
+      "Value": 0.15
+    },
+    "Width": {
+      "Unit": "um",
+      "Value": 5
+    },
+    "Height": {
+      "Unit": "um",
+      "Value": 10
+    }
+  }
+}

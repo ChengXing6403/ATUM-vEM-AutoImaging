@@ -1,0 +1,30 @@
+{
+    "Parallelogram": {
+        "Offset": {
+            "X": {
+                "Unit": "m",
+                "Value": 0.0
+            },
+            "Y": {
+                "Unit": "m",
+                "Value": 0.0
+            }
+        },
+        "Rotation": {
+            "Unit": "deg",
+            "Value": 0
+        },
+        "BaseWidth": {
+            "Unit": "um",
+            "Value": 15
+        },
+        "TopOffset": {
+            "Unit": "um",
+            "Value": 8
+        },
+        "Height": {
+            "Unit": "um",
+            "Value": 9
+        }
+    }
+}
