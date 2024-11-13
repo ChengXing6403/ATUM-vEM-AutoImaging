@@ -1,0 +1,295 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Geometry",
+  "description": "The definition of a basic geometry for use in various operations.",
+  "version": "2.0",
+  "type": "object",
+  "definitions": {
+    "RhPoint": {
+      "type": "object",
+      "properties": {
+        "X": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+        },
+        "Y": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+        }
+      },
+      "required": [
+        "X",
+        "Y"
+      ]
+    },
+    "RhWidthHeightGeometry": {
+      "type": "object",
+      "properties": {
+        "Offset": {
+          "$ref": "#/definitions/RhPoint",
+          "description": "The offset of the geometry in the field.  A (0,0) node of a polygon will be placed at offset (x, y) in the field.  The offset is not rotated."
+        },
+        "Rotation": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json",
+          "description": "The geometry is rotated around it's (0,0) point and is then offset."
+        },
+        "Width": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+        },
+        "Height": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+        },
+        "ScanRotationOffset": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json",
+          "description": "The offset of the scanning/tiling direction from the geometry, rotated with the geometry.  If scan rotation offset is zero, the scan is parallel to the top of a rectangle, even if it is rotated."
+        }
+      },
+      "required": [
+        "Offset",
+        "Rotation",
+        "Width",
+        "Height"
+      ]
+    }
+  },
+  "properties": {
+    "Rectangle": {
+      "$ref": "#/definitions/RhWidthHeightGeometry",
+      "additionalProperties": false
+    },
+    "Ellipse": {
+      "$ref": "#/definitions/RhWidthHeightGeometry",
+      "additionalProperties": false
+    },
+    "Parallelogram": {
+      "type": "object",
+      "properties": {
+        "Offset": {
+          "$ref": "#/definitions/RhPoint",
+          "description": "The offset of the geometry in the field.  A (0,0) node of a polygon will be placed at offset (x, y) in the field.  The offset is not rotated."
+        },
+        "BaseWidth": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json#",
+          "description": "The width of the bottom or top side of the parallelogram.  The total width of the parallelogram is BaseWidth + TopOffset"
+        },
+        "Height": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json#"
+        },
+        "TopOffset": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json#",
+          "description": "The horizontal shift of the top edge wrt to the bottom edge in the X direction.  Positive means the top of the parallelogram is shifthed to the right."
+        },
+        "Rotation": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json",
+          "description": "The geometry is rotated around it's (0,0) point and is then offset."
+        },
+        "ScanRotationOffset": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json",
+          "description": "The offset of the scanning/tiling direction from the geometry, rotated with the geometry.  If scan rotation offset is zero, the scan is parallel to the top of a rectangle, even if it is rotated."
+        }
+      },
+      "required": [
+        "Offset",
+        "BaseWidth",
+        "Height",
+        "TopOffset",
+        "Rotation"
+      ],
+      "additionalProperties": false
+    },
+    "Trapezoid": {
+      "type": "object",
+      "properties": {
+        "Offset": {
+          "$ref": "#/definitions/RhPoint"
+        },
+        "BottomWidth": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json#",
+          "description": "The width of the base of the trapezoid.  Total width is MAX(BottomWidth,TopWidth)."
+        },
+        "TopWidth": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json#",
+          "description": "The width of the base of the trapezoid.  Total width is MAX(BottomWidth,TopWidth)."
+        },
+        "Height": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json#"
+        },
+        "Rotation": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+        },
+        "ScanRotationOffset": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json",
+          "description": "The offset of the scanning/tiling direction from the geometry, rotated with the geometry.  If scan rotation offset is zero, the scan is parallel to the top of a rectangle, even if it is rotated."
+        }
+      },
+      "required": [
+        "Offset",
+        "BottomWidth",
+        "TopWidth",
+        "Height",
+        "Rotation"
+      ],
+      "additionalProperties": false
+    },
+    "Point": {
+      "$ref": "#/definitions/RhPoint",
+      "additionalProperties": false
+    },
+    "Polygon": {
+      "type": "object",
+      "properties": {
+        "Offset": {
+          "$ref": "#/definitions/RhPoint"
+        },
+        "Rotation": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+        },
+        "ScanRotationOffset": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json",
+          "description": "The offset of the scanning/tiling direction from the geometry, rotated with the geometry.  If scan rotation offset is zero, the scan is parallel to the top of a rectangle, even if it is rotated."
+        },
+        "Nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RhPoint"
+          },
+          "minItems": 3
+        }
+      },
+      "required": [
+        "Rotation",
+        "Offset",
+        "Nodes"
+      ],
+      "additionalProperties": false
+    },
+    "Polyline": {
+      "type": "object",
+      "properties": {
+        "Offset": {
+          "$ref": "#/definitions/RhPoint"
+        },
+        "Rotation": {
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+        },
+        "Nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RhPoint"
+          },
+          "minItems": 2
+        }
+      },
+      "required": [
+        "Offset",
+        "Rotation",
+        "Nodes"
+      ],
+      "additionalProperties": false
+    },
+    "PointList": {
+      "type": "object",
+      "properties": {
+        "Points": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RhPoint"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "Points"
+      ],
+      "additionalProperties": false
+    },
+    "GeometryList": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "required": [
+              "Rectangle"
+            ]
+          },
+          {
+            "required": [
+              "Ellipse"
+            ]
+          },
+          {
+            "required": [
+              "Parallelogram"
+            ]
+          },
+          {
+            "required": [
+              "Trapezoid"
+            ]
+          },
+          {
+            "required": [
+              "Point"
+            ]
+          },
+          {
+            "required": [
+              "Polygon"
+            ]
+          },
+          {
+            "required": [
+              "Polyline"
+            ]
+          },
+          {
+            "required": [
+              "PointList"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "required": [
+        "Rectangle"
+      ]
+    },
+    {
+      "required": [
+        "Ellipse"
+      ]
+    },
+    {
+      "required": [
+        "Parallelogram"
+      ]
+    },
+    {
+      "required": [
+        "Trapezoid"
+      ]
+    },
+    {
+      "required": [
+        "Point"
+      ]
+    },
+    {
+      "required": [
+        "Polygon"
+      ]
+    },
+    {
+      "required": [
+        "Polyline"
+      ]
+    },
+    {
+      "required": [
+        "PointList"
+      ]
+    }
+  ],
+  "additionalProperties": false
+}

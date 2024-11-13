@@ -1,0 +1,30 @@
+{
+    "Trapezoid": {
+        "Offset": {
+            "X": {
+                "Unit": "m",
+                "Value": 0.0
+            },
+            "Y": {
+                "Unit": "m",
+                "Value": 0.0
+            }
+        },
+        "Rotation": {
+            "Unit": "deg",
+            "Value": 45.0
+        },
+        "TopWidth": {
+            "Unit": "um",
+            "Value": 15
+        },
+        "BottomWidth": {
+            "Unit": "um",
+            "Value": 8
+        },
+        "Height": {
+            "Unit": "um",
+            "Value": 9
+        }
+    }
+}

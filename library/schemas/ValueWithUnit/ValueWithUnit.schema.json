@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ValueWithUnit",
+  "description": "Defines a matching pair of value and unit to enforce explicit units on values.",
+  "version": "2.0",
+  "type": "object",
+  "properties": {
+    "Value": {
+      "type": "number",
+      "description": "The numerical value associated with the unit."
+    },
+    "Unit": {
+      "type": "string",
+      "description": "The unit of measurement.",
+      "$ref": "Units.schema.json#/definitions/Unit"
+    }
+  },
+  "required": [ "Value", "Unit" ]
+}
