@@ -27,6 +27,7 @@ circle_center = None
 circle_radius = 0
 tmp = None
 scaling_factors = (1.0, 1.0)
+img_center = (0,0)
 
 
 # Add a new global variable for the drag-and-drop feature
@@ -38,7 +39,7 @@ def main():
         print("Usage: script.py <input1>")
         sys.exit(1)
 
-    global G_CLIENT_ID
+    global G_CLIENT_ID, img_center
 
     try:
         acqId = sys.argv[1]
@@ -59,6 +60,7 @@ def main():
 
                 if roi["shape"] == "ellipse":
                     scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
+                    scaled_center = (scaled_center[0] - img_center[0], scaled_center[1] - img_center[1])
                     scaled_axes = (round(roi["axes"][0] * scaling_factors[0]),
                                    round(roi["axes"][1] * scaling_factors[1]))
                     json_output.append({
@@ -74,6 +76,7 @@ def main():
                     })
                 elif roi["shape"] == "rectangle":
                     scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
+                    scaled_center = (scaled_center[0] - img_center[0], scaled_center[1] - img_center[1])
                     scaled_start = scale_to_original(roi["start"][0], roi["start"][1])
                     scaled_end = scale_to_original(roi["end"][0], roi["end"][1])
                     json_output.append({
@@ -89,6 +92,7 @@ def main():
                     })
                 elif roi["shape"] == "polygon":
                     scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
+                    scaled_center = (scaled_center[0] - img_center[0], scaled_center[1] - img_center[1])
                     scaled_points = [scale_to_original(point[0] + roi["center"][0],
                                                        point[1] + roi["center"][1])
                                      for point in roi["points"]]
@@ -107,6 +111,7 @@ def main():
                     })
                 elif roi["shape"] == "circle":
                     scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
+                    scaled_center = (scaled_center[0] - img_center[0], scaled_center[1] - img_center[1])
                     scaled_radius = round(roi["radius"] * scaling_factors[0])  # Assuming uniform scaling
                     json_output.append({
                         "Ellipse": {
@@ -127,7 +132,7 @@ def main():
         Rh.handle_gRPC_error(e)
 
 def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name):
-    global p
+    global p, img_center
     buffer = Rh.GetAquisitionAsImageBuffer(acquisitionId=acquisitionId, dms_stub=dms_stub, clientId=clientId)
     if buffer is None:
         print(f'ERROR: Could not get image buffer for name="{name}" acquisitionId="{acquisitionId}"')
@@ -138,8 +143,10 @@ def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name):
     image = Image.frombuffer(mode='L', size=imageSize, data=buffer)
     
     img_cv = np.array(image)
+    s = np.shape(img_cv)
+    img_center = (s[0]//2, s[1]//2)
     resized_img_cv = resize_image_to_screen(img_cv) # Here we resize
-        
+
     cv2.imshow("Select ROI", resized_img_cv)
     cv2.setMouseCallback("Select ROI", draw_shape, param=resized_img_cv)
 
@@ -198,6 +205,7 @@ def draw_command_bar(img):
         "'r' - Draw Rectangle",
         "'w' - Reset All Shapes",
         "'m' - Move Shape",
+        "'t' - Rotate or Turn Shape",
         "'d' - Delete Selected Shape",
         "'q' - Quit"
     ]
@@ -282,10 +290,19 @@ def handle_rotation(event, x, y):
     elif event == cv2.EVENT_MOUSEMOVE and selected_shape:
         shape_type, shape_data = selected_shape  # Unpack the tuple
         center = shape_data["center"]  # Get center point of the shape
-        rotation_angle = np.arctan2(y - center[1], x - center[0]) * (180 / np.pi)  # Convert to degrees
+        rotation_anglea = np.arctan2(y - center[1], x - center[0]) * (180 / np.pi)  # Convert to degrees
+        rotation_angle = np.arctan2(-(y - center[1]), x - center[0]) * (180 / np.pi)  # Convert to degrees
+        if rotation_angle < 0:
+            rotation_angle = 360 + rotation_angle
         shape_data["rotation_angle"] = rotation_angle  # Update rotation
     elif event == cv2.EVENT_LBUTTONUP:
         selected_shape = None  # Deselect
+
+def adjust_angle(angle):
+    if angle > 180:
+        return 360 - angle
+    else:
+        return -angle
 
 def delete_selected_shape():
     """Delete the currently selected shape."""
@@ -310,29 +327,34 @@ def select_shape(x, y):
     """Detect if a shape is clicked based on the cursor position."""
     for roi in reversed(selected_rois):  # Reverse to prioritize last-drawn shapes
         if roi["shape"] == "ellipse":
-            if is_point_in_ellipse((x, y), roi["center"], roi["axes"]):
+            if is_point_in_ellipse((x, y), roi["center"], roi["axes"], adjust_angle(roi["rotation_angle"])):
                 return ("ellipse", roi)
         elif roi["shape"] == "circle":
             if is_point_in_circle((x, y), roi["center"], roi["radius"]):
                 return ("circle", roi)
         elif roi["shape"] == "rectangle":
-            rotp = [rotate_point_around_center(point, np.deg2rad(roi["rotation_angle"])) for point in roi["points"]]
+            rotp = [rotate_point_around_center(point, np.deg2rad(adjust_angle(roi["rotation_angle"]))) for point in roi["points"]]
             wrtocenter = [(point[0] + roi["center"][0], point[1] + roi["center"][1]) for point in rotp]
             if is_point_in_polygon((x, y), wrtocenter):
                 return ("rectangle", roi)
         elif roi["shape"] == "polygon":
-            rotp = [rotate_point_around_center(point, np.deg2rad(roi["rotation_angle"])) for point in roi["points"]]
+            rotp = [rotate_point_around_center(point, np.deg2rad(adjust_angle(roi["rotation_angle"]))) for point in roi["points"]]
             wrtocenter = [(point[0] + roi["center"][0], point[1] + roi["center"][1]) for point in rotp]
             if is_point_in_polygon((x, y), wrtocenter):
                 return ("polygon", roi)
     return None
 
 # Problem for these shapes, add some preprocessing before sent.
-def is_point_in_ellipse(point, center, axes):
+def is_point_in_ellipse(point, center, axes, angle):
     x, y = point
     cx, cy = center
     rx, ry = axes
-    return ((x - cx)**2) / rx**2 + ((y - cy)**2) / ry**2 <= 1
+    
+    translated_x, translated_y = x - cx, y - cy
+    
+    rotated_x, rotated_y = rotate_point_around_center((translated_x, translated_y), -angle)
+    
+    return (rotated_x**2) / rx**2 + (rotated_y**2) / ry**2 <= 1
 
 def is_point_in_circle(point, center, radius):
     x, y = point
@@ -430,15 +452,15 @@ def draw_all_shapes(img):
     for roi in selected_rois:
         color = (0, 0, 255) if roi == selected_shape else (0, 255, 0)  # Red for selected
         if roi["shape"] == "ellipse":
-            cv2.ellipse(img, roi["center"], roi["axes"], roi.get("rotation_angle", 0), 0, 360, color, 2)
+            cv2.ellipse(img, roi["center"], roi["axes"], adjust_angle(roi["rotation_angle"]), 0, 360, color, 2)
         elif roi["shape"] == "rectangle":
-            rotp = [rotate_point_around_center(point, np.deg2rad(roi["rotation_angle"])) for point in roi["points"]]
+            rotp = [rotate_point_around_center(point, np.deg2rad(adjust_angle(roi["rotation_angle"]))) for point in roi["points"]]
             wrtocenter = [(point[0] + roi["center"][0], point[1] + roi["center"][1]) for point in rotp]
             points_array = np.array(wrtocenter, dtype=np.int32).reshape((-1, 1, 2))
             cv2.polylines(img, [points_array], isClosed=True, color=color, thickness=2)
         elif roi["shape"] == "polygon":
             # points = np.array(roi["points"], np.int32)
-            rotp = [rotate_point_around_center(point, np.deg2rad(roi["rotation_angle"])) for point in roi["points"]]
+            rotp = [rotate_point_around_center(point, np.deg2rad(adjust_angle(roi["rotation_angle"]))) for point in roi["points"]]
             wrtocenter = [(point[0] + roi["center"][0], point[1] + roi["center"][1]) for point in rotp]
             points_array = np.array(wrtocenter, dtype=np.int32).reshape((-1, 1, 2))
             cv2.polylines(img, [points_array], isClosed=True, color=color, thickness=2)
