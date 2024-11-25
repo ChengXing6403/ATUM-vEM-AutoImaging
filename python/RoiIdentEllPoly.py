@@ -60,7 +60,7 @@ def main():
 
                 if roi["shape"] == "ellipse":
                     scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
-                    scaled_center = (scaled_center[0] - img_center[0], scaled_center[1] - img_center[1])
+                    scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
                     scaled_axes = (round(roi["axes"][0] * scaling_factors[0]),
                                    round(roi["axes"][1] * scaling_factors[1]))
                     json_output.append({
@@ -76,7 +76,7 @@ def main():
                     })
                 elif roi["shape"] == "rectangle":
                     scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
-                    scaled_center = (scaled_center[0] - img_center[0], scaled_center[1] - img_center[1])
+                    scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
                     scaled_start = scale_to_original(roi["start"][0], roi["start"][1])
                     scaled_end = scale_to_original(roi["end"][0], roi["end"][1])
                     json_output.append({
@@ -92,7 +92,7 @@ def main():
                     })
                 elif roi["shape"] == "polygon":
                     scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
-                    scaled_center = (scaled_center[0] - img_center[0], scaled_center[1] - img_center[1])
+                    scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
                     scaled_points = [scale_to_original(point[0] + roi["center"][0],
                                                        point[1] + roi["center"][1])
                                      for point in roi["points"]]
@@ -111,7 +111,7 @@ def main():
                     })
                 elif roi["shape"] == "circle":
                     scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
-                    scaled_center = (scaled_center[0] - img_center[0], scaled_center[1] - img_center[1])
+                    scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
                     scaled_radius = round(roi["radius"] * scaling_factors[0])  # Assuming uniform scaling
                     json_output.append({
                         "Ellipse": {
