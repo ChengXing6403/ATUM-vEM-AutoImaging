@@ -56,13 +56,14 @@ def main():
                 # Scale helper function
                 def scale_to_original(x, y):
                     sx, sy = scaling_factors
-                    return round(x * sx), round(y * sy)
+                    # print(f"OG ({x}, {y}). Scaled ({x * sx}, {y * sy}). ScaleFactors ({sx}, {sy})")
+                    return x * sx, y * sy
 
                 if roi["shape"] == "ellipse":
                     scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
                     scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
-                    scaled_axes = (round(roi["axes"][0] * scaling_factors[0]),
-                                   round(roi["axes"][1] * scaling_factors[1]))
+                    scaled_axes = (roi["axes"][0] * scaling_factors[0],
+                                   roi["axes"][1] * scaling_factors[1])
                     json_output.append({
                         "Ellipse": {
                             "Offset": {
@@ -91,11 +92,10 @@ def main():
                         }
                     })
                 elif roi["shape"] == "polygon":
+                    # print(f"Og Center: {roi["center"]}, Og Nodes: {roi["points"]}, New Center {scale_to_original(roi["center"][0], roi["center"][1])}, New Nodes: {[scale_to_original(point[0] + roi["center"][0], point[1] + roi["center"][1]) for point in roi["points"]]}")
                     scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
                     scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
-                    scaled_points = [scale_to_original(point[0] + roi["center"][0],
-                                                       point[1] + roi["center"][1])
-                                     for point in roi["points"]]
+                    scaled_points = [scale_to_original(point[0], point[1]) for point in roi["points"]]
                     json_output.append({
                         "Polygon": {
                             "Offset": {
@@ -112,7 +112,7 @@ def main():
                 elif roi["shape"] == "circle":
                     scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
                     scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
-                    scaled_radius = round(roi["radius"] * scaling_factors[0])  # Assuming uniform scaling
+                    scaled_radius = roi["radius"] * scaling_factors[0]  # Assuming uniform scaling
                     json_output.append({
                         "Ellipse": {
                             "Offset": {
@@ -132,7 +132,7 @@ def main():
         Rh.handle_gRPC_error(e)
 
 def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name):
-    global p, img_center
+    global p, img_center, scaling_factors
     buffer = Rh.GetAquisitionAsImageBuffer(acquisitionId=acquisitionId, dms_stub=dms_stub, clientId=clientId)
     if buffer is None:
         print(f'ERROR: Could not get image buffer for name="{name}" acquisitionId="{acquisitionId}"')
@@ -144,8 +144,12 @@ def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name):
     
     img_cv = np.array(image)
     s = np.shape(img_cv)
-    img_center = (s[0]//2, s[1]//2)
+    # img_center = (s[0]//2, s[1]//2)
+    img_center = (0.5, 0.5)
     resized_img_cv = resize_image_to_screen(img_cv) # Here we resize
+
+    s = np.shape(resized_img_cv)
+    scaling_factors = (1/s[0], 1/s[1])
 
     cv2.imshow("Select ROI", resized_img_cv)
     cv2.setMouseCallback("Select ROI", draw_shape, param=resized_img_cv)
@@ -189,7 +193,7 @@ def resize_image_to_screen(img):
     
     if img.shape[0] > max_height:
         new_width = int(img.shape[1] * max_height / img.shape[0])
-        scaling_factors = (img.shape[1] / new_width, img.shape[0] / max_height)
+        # scaling_factors = (img.shape[1] / new_width, img.shape[0] / max_height)
         return cv2.resize(img, (new_width, max_height))
     
     return img
