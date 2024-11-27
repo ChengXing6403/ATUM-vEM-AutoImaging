@@ -13,8 +13,6 @@ from PIL import Image
 
 G_CLIENT_ID = Rh.GenerateNewClientId()
 
-p = False
-
 # Global variables for user interaction
 points = []
 drawing = False
@@ -29,9 +27,12 @@ tmp = None
 scaling_factors = (1.0, 1.0)
 img_center = (0,0)
 
+draw_clr = (0, 255, 0)
+select_clr = (0, 0, 255)
 
 # Add a new global variable for the drag-and-drop feature
 selected_shape = None
+selected_shapes = []
 drag_offset = (0, 0)  # Offset between the shape's position and the mouse click point
 
 def main():
@@ -132,7 +133,7 @@ def main():
         Rh.handle_gRPC_error(e)
 
 def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name):
-    global p, img_center, scaling_factors
+    global img_center, scaling_factors
     buffer = Rh.GetAquisitionAsImageBuffer(acquisitionId=acquisitionId, dms_stub=dms_stub, clientId=clientId)
     if buffer is None:
         print(f'ERROR: Could not get image buffer for name="{name}" acquisitionId="{acquisitionId}"')
@@ -143,6 +144,9 @@ def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name):
     image = Image.frombuffer(mode='L', size=imageSize, data=buffer)
     
     img_cv = np.array(image)
+    if len(img_cv.shape) == 2:  # If grayscale, convert to BGR
+        img_cv = cv2.cvtColor(img_cv, cv2.COLOR_GRAY2BGR)
+
     s = np.shape(img_cv)
     # img_center = (s[0]//2, s[1]//2)
     img_center = (0.5, 0.5)
@@ -158,28 +162,28 @@ def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name):
         img_copy = resized_img_cv.copy()
         draw_all_shapes(img_copy)
         draw_command_bar(img_copy)
-        if p == True:
-            cv2.imshow("Select ROI", img_copy)
-            p = False
+        cv2.imshow("Select ROI", img_copy)
         
-        key = cv2.waitKey(1) & 0xFF
-        if key == ord('e'):
+        key = cv2.waitKey(0) & 0xFF
+        if key == ord('e') or key == ord('E'):
             set_mode("ellipse")
-        elif key == ord('p'):
+        elif key == ord('p') or key == ord('P'):
             set_mode("polygon")
-        elif key == ord('c'):
+        elif key == ord('c') or key == ord('C'):
             set_mode("circle")
-        elif key == ord('r'):
+        elif key == ord('b') or key == ord('B'):
             set_mode("rectangle")
-        elif key == ord('w'):  # Reset all shapes
+        elif key == ord('w') or key == ord('W'):  # Reset all shapes
             reset_shapes()
-        elif key == ord('m'):
+        elif key == ord('s') or key == ord('S'):  # Reset all shapes
+            set_mode("select")
+        elif key == ord('m') or key == ord('M'):
            set_mode("move")
-        elif key == ord('t'):  # Enter rotation mode
+        elif key == ord('r') or key == ord('R'):  # Enter rotation mode
             set_mode("rotate")
-        elif key == ord('d'):  # Delete selected shape
-            delete_selected_shape()
-        elif key == ord('q'):
+        elif key == ord('d') or key == ord('D'):  # Delete selected shapes
+            delete_shapes(img_copy)
+        elif key == ord('q') or key == ord('Q'):
             break
 
     cv2.destroyAllWindows()
@@ -204,13 +208,14 @@ def draw_command_bar(img):
     commands = [
         "Commands:",
         "'e' - Draw Ellipse",
-        "'p' - Draw Polygon",
+        "'p' - Draw Polygon (right click to lock final edge)",
         "'c' - Draw Circle",
-        "'r' - Draw Rectangle",
-        "'w' - Reset All Shapes",
+        "'b' - Draw Box",
+        "'w' - Delete All Shapes",
+        "'s' - Enter Select Mode (left click to select, right click to deselect all shapes)",
+        "'d' - Delete Selected Shapes",
         "'m' - Move Shape",
-        "'t' - Rotate or Turn Shape",
-        "'d' - Delete Selected Shape",
+        "'r' - Rotate Shape",
         "'q' - Quit"
     ]
 
@@ -229,6 +234,16 @@ def draw_command_bar(img):
             cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA
         )
 
+    mode_text = f"Mode: {mode.capitalize()}"
+    text_size = cv2.getTextSize(mode_text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)[0]
+    text_x = img.shape[1] - text_size[0] - 10  # 10px padding from the right edge
+    text_y = img.shape[0] - 10  # 10px padding from the bottom edge
+    cv2.putText(
+        overlay, mode_text, (text_x, text_y),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA
+    )
+
+
     # Blend the overlay with the original image
     cv2.addWeighted(overlay, 0.7, img, 0.3, 0, img)
 
@@ -242,6 +257,8 @@ def draw_shape(event, x, y, flags, param):
         handle_move(event, x, y)
     elif mode == "rotate":
         handle_rotation(event, x, y)
+    elif mode == "select":
+        handle_select(event, x, y)
     elif mode == "ellipse":
         handle_ellipse(event, x, y, img_copy)
     elif mode == "polygon":
@@ -277,6 +294,18 @@ def handle_move(event, x, y):
         # Release the dragged shape
         selected_shape = None
 
+def handle_select(event, x, y):
+    global selected_shapes
+
+    if event == cv2.EVENT_LBUTTONDOWN:
+        # Select all the shapes
+        shape = select_shape(x, y)
+        if shape:
+            selected_shapes.append(shape)
+    elif event == cv2.EVENT_RBUTTONDOWN:
+        # Deselect shapes
+        selected_shapes.clear()
+
 # Handled as rotation around origin, since points are stoed with respect to shape centers
 def rotate_point_around_center(point, angle):
     px, py = point
@@ -308,22 +337,21 @@ def adjust_angle(angle):
     else:
         return -angle
 
-def delete_selected_shape():
+def delete_shapes(img):
     """Delete the currently selected shape."""
-    global selected_shape, selected_rois
-    if selected_shape:
-        shape_type, shape_data = selected_shape
+    global selected_shapes, selected_rois
+
+    for shape in selected_shapes:
+        shape_type, shape_data = shape
         if shape_data in selected_rois:
             selected_rois.remove(shape_data)  # Remove the shape from the list
-            # print(f"Deleted {shape_type}: {shape_data}")  # Debugging message
-        selected_shape = None  # Clear the current selection
+    selected_shapes.clear()
 
 def reset_shapes():
     """Delete all shapes."""
-    global selected_rois, selected_shape, p
+    global selected_rois, selected_shape
     selected_rois.clear()
     selected_shape = None  # Clear any current selection
-    p = True
     # print("All shapes have been reset.")  # Debugging message
 
 # Selecting Shape 
@@ -380,30 +408,31 @@ def set_mode(new_mode):
 # Draw Functions
 
 def handle_ellipse(event, x, y, img_copy):
-    global ellipse_center, drawing, ellipse_axes
+    global ellipse_center, drawing, ellipse_axes, draw_clr
 
     if event == cv2.EVENT_LBUTTONDOWN:
         ellipse_center = (x, y) # This is still the center, but also the offset
         drawing = True
     elif event == cv2.EVENT_MOUSEMOVE and drawing:
         ellipse_axes = (abs(x - ellipse_center[0]), abs(y - ellipse_center[1]))
-        cv2.ellipse(img_copy, ellipse_center, ellipse_axes, 0, 0, 360, (0, 255, 0), 2)
+        cv2.ellipse(img_copy, ellipse_center, ellipse_axes, 0, 0, 360, draw_clr, 2)
     elif event == cv2.EVENT_LBUTTONUP and drawing:
         ellipse_axes = (abs(x - ellipse_center[0]), abs(y - ellipse_center[1]))
-        selected_rois.append({"shape": "ellipse", "center": ellipse_center, "axes": ellipse_axes, "rotation_angle": 0})
+        if ellipse_axes[0] > 0 and ellipse_axes[1] > 0:
+            selected_rois.append({"shape": "ellipse", "center": ellipse_center, "axes": ellipse_axes, "rotation_angle": 0})
         drawing = False
 
 # make changes for ellipse only and all the pixel stuff is good. Also add in rotations. Then push code. Add rectangle later.
 
 def handle_polygon(event, x, y, img_copy):
-    global points, drawing, tmp
+    global points, drawing, tmp, draw_clr
 
     if event == cv2.EVENT_LBUTTONDOWN:
         tmp = (x, y)
         points.append((x, y))
         drawing = True
     elif event == cv2.EVENT_MOUSEMOVE and drawing:
-        cv2.line(img_copy, tmp, (x,y), (0, 255, 0), 2)
+        cv2.line(img_copy, tmp, (x,y), draw_clr, 2)
     elif event == cv2.EVENT_RBUTTONDOWN and len(points) > 2 and drawing == True:
         center = np.mean(points, axis=0)
         wrtcenter = [(point[0] - center[0], point[1] - center[1]) for point in points]
@@ -412,24 +441,25 @@ def handle_polygon(event, x, y, img_copy):
         drawing = False
 
     if len(points) > 1:
-        cv2.polylines(img_copy, [np.array(points)], isClosed=False, color=(0, 255, 0), thickness=2)
+        cv2.polylines(img_copy, [np.array(points)], isClosed=False, color=draw_clr, thickness=2)
 
 def handle_circle(event, x, y, img_copy):
-    global circle_center, circle_radius, drawing
+    global circle_center, circle_radius, drawing, draw_clr
 
     if event == cv2.EVENT_LBUTTONDOWN:
         circle_center = (x, y)
         drawing = True
     elif event == cv2.EVENT_MOUSEMOVE and drawing:
         circle_radius = int(np.sqrt((x - circle_center[0]) ** 2 + (y - circle_center[1]) ** 2))
-        cv2.circle(img_copy, circle_center, circle_radius, (0, 255, 0), 2)
+        cv2.circle(img_copy, circle_center, circle_radius, draw_clr, 2)
     elif event == cv2.EVENT_LBUTTONUP and drawing:
         circle_radius = int(np.sqrt((x - circle_center[0]) ** 2 + (y - circle_center[1]) ** 2))
-        selected_rois.append({"shape": "circle", "center": circle_center, "radius": circle_radius, "rotation_angle": 0})
+        if circle_radius > 0:
+            selected_rois.append({"shape": "circle", "center": circle_center, "radius": circle_radius, "rotation_angle": 0})
         drawing = False
 
 def handle_rectangle(event, x, y, img_copy):
-    global rectangle_start, drawing
+    global rectangle_start, drawing, draw_clr
 
     if event == cv2.EVENT_LBUTTONDOWN:
         rectangle_start = (x, y)
@@ -437,7 +467,7 @@ def handle_rectangle(event, x, y, img_copy):
     elif event == cv2.EVENT_MOUSEMOVE and drawing:
         top_left = (min(rectangle_start[0], x), min(rectangle_start[1], y))
         bottom_right = (max(rectangle_start[0], x), max(rectangle_start[1], y))
-        cv2.rectangle(img_copy, top_left, bottom_right, (0, 255, 0), 2)
+        cv2.rectangle(img_copy, top_left, bottom_right, draw_clr, 2)
     elif event == cv2.EVENT_LBUTTONUP and drawing:
         top_left = (min(rectangle_start[0], x), min(rectangle_start[1], y))
         top_right = (min(rectangle_start[0], x), max(rectangle_start[1], y))
@@ -446,15 +476,35 @@ def handle_rectangle(event, x, y, img_copy):
         center = np.mean([top_left, bottom_right], axis=0)
         pt = [top_left, top_right, bottom_right, bottom_left]
         ps = [(point[0] - center[0], point[1] - center[1]) for point in pt]
-        selected_rois.append({"shape": "rectangle", "center": center, "start": top_left, "end": bottom_right, "points": ps, "rotation_angle": 0})
+        if bottom_right[0] - top_left[0] > 0 and bottom_right[1] - top_left[1] > 0:
+            selected_rois.append({"shape": "rectangle", "center": center, "start": top_left, "end": bottom_right, "points": ps, "rotation_angle": 0})
         # ps.clear()
         drawing = False
 
 # update Img with all shapes
 
+def are_shapes_equal(roi, selected_shape):
+    if roi.keys() != selected_shape.keys():
+        return False
+    for key in roi:
+        if isinstance(roi[key], np.ndarray):
+            if not np.array_equal(roi[key], selected_shape[key]):
+                return False
+        elif roi[key] != selected_shape[key]:
+            return False
+    return True
+
+
 def draw_all_shapes(img):
+    global draw_clr, select_clr
+
     for roi in selected_rois:
-        color = (0, 0, 255) if roi == selected_shape else (0, 255, 0)  # Red for selected
+        color = select_clr if (selected_shape is not None and are_shapes_equal(roi, selected_shape[1])) else draw_clr  # Red for selected
+        for i in selected_shapes:
+            if (are_shapes_equal(roi, i[1])):
+                color = select_clr
+                break
+
         if roi["shape"] == "ellipse":
             cv2.ellipse(img, roi["center"], roi["axes"], adjust_angle(roi["rotation_angle"]), 0, 360, color, 2)
         elif roi["shape"] == "rectangle":
@@ -475,4 +525,4 @@ if __name__ == "__main__":
     main()
 
 
-# Add top of images. change coordinate system to new coord system where vertices make sense. change resize thing.
+# Add top of images. change resize thing.
