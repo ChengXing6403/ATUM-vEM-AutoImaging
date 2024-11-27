@@ -17,6 +17,7 @@ G_CLIENT_ID = Rh.GenerateNewClientId()
 points = []
 drawing = False
 mode = "ellipse"
+prev_mode = mode
 selected_rois = []
 ellipse_center = None
 ellipse_axes = None
@@ -249,10 +250,14 @@ def draw_command_bar(img):
 
 # draws shapes
 def draw_shape(event, x, y, flags, param):
-    global points, drawing, selected_rois, ellipse_center, ellipse_axes, rectangle_start, circle_center, circle_radius, selected_shape, drag_offset
+    global points, drawing, selected_rois, ellipse_center, ellipse_axes, rectangle_start, circle_center, circle_radius, selected_shape, drag_offset, selected_shapes, prev_mode
 
     img_copy = param.copy()  # Create a copy of the image for dynamic drawing
 
+    if prev_mode == "select" and (mode != "select"):
+        selected_shapes.clear()
+    prev_mode = mode
+    
     if mode == "move":
         handle_move(event, x, y)
     elif mode == "rotate":
@@ -343,8 +348,9 @@ def delete_shapes(img):
 
     for shape in selected_shapes:
         shape_type, shape_data = shape
-        if shape_data in selected_rois:
-            selected_rois.remove(shape_data)  # Remove the shape from the list
+        for i in selected_rois:
+            if are_shapes_equal(shape_data, i):
+                selected_rois.remove(shape_data)  # Remove the shape from the list
     selected_shapes.clear()
 
 def reset_shapes():
