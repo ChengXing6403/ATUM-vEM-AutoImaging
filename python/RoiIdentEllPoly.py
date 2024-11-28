@@ -348,9 +348,8 @@ def delete_shapes(img):
 
     for shape in selected_shapes:
         shape_type, shape_data = shape
-        for i in selected_rois:
-            if are_shapes_equal(shape_data, i):
-                selected_rois.remove(shape_data)  # Remove the shape from the list
+        # Use a manual search to find the matching shape and remove it
+        selected_rois = [roi for roi in selected_rois if not are_shapes_equal(roi, shape_data)]
     selected_shapes.clear()
 
 def reset_shapes():
