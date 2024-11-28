@@ -493,9 +493,12 @@ def are_shapes_equal(roi, selected_shape):
     if roi.keys() != selected_shape.keys():
         return False
     for key in roi:
-        if isinstance(roi[key], np.ndarray):
+        if isinstance(roi[key], np.ndarray) and isinstance(selected_shape[key], np.ndarray):
             if not np.array_equal(roi[key], selected_shape[key]):
                 return False
+        elif isinstance(roi[key], np.ndarray) or isinstance(selected_shape[key], np.ndarray):
+            # Handle cases where one is a NumPy array and the other is not
+            return False
         elif roi[key] != selected_shape[key]:
             return False
     return True
