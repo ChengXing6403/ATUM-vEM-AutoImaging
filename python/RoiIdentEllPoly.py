@@ -8,6 +8,8 @@ import cv2
 import grpc
 import numpy as np
 from PIL import Image
+import matplotlib.pyplot as plt
+
 
 # REFERENCE roi_selection_doc.txt for code documentation
 
@@ -32,6 +34,8 @@ draw_clr = (0, 255, 0)
 select_clr = (0, 0, 255)
 
 # Add a new global variable for the drag-and-drop feature
+tmpangle = None
+strangle = None
 selected_shape = None
 selected_shapes = []
 drag_offset = (0, 0)  # Offset between the shape's position and the mouse click point
@@ -321,27 +325,34 @@ def rotate_point_around_center(point, angle):
 
 # handles rotation
 def handle_rotation(event, x, y):
-    global selected_shape
+    global selected_shape, tmpangle, strangle
 
     if event == cv2.EVENT_LBUTTONDOWN:
         selected_shape = select_shape(x, y)  # Select the shape
+        if selected_shape is not None:
+            shape_type, shape_data = selected_shape
+            center = shape_data["center"]
+            strangle = shape_data["rotation_angle"]
+            tmpangle = np.arctan2(-(y - center[1]), x - center[0])
     elif event == cv2.EVENT_MOUSEMOVE and selected_shape:
         shape_type, shape_data = selected_shape  # Unpack the tuple
         center = shape_data["center"]  # Get center point of the shape
-        rotation_anglea = np.arctan2(y - center[1], x - center[0]) * (180 / np.pi)  # Convert to degrees
-        rotation_angle = np.arctan2(-(y - center[1]), x - center[0]) * (180 / np.pi)  # Convert to degrees
+        rotation_angle = np.arctan2(-(y - center[1]), x - center[0]) * (180 / np.pi) - tmpangle  * (180 / np.pi)  # Convert to degrees
         if rotation_angle < 0:
             rotation_angle = 360 + rotation_angle
-        shape_data["rotation_angle"] = rotation_angle  # Update rotation
+        print(rotation_angle)
+        shape_data["rotation_angle"] = strangle + rotation_angle  # Update rotation
     elif event == cv2.EVENT_LBUTTONUP:
         selected_shape = None  # Deselect
+        tmpangle = 0
+        strangle = 0
 
 def adjust_angle(angle):
     if angle > 180:
         return 360 - angle
     else:
         return -angle
-
+    
 def delete_shapes(img):
     """Delete the currently selected shape."""
     global selected_shapes, selected_rois
@@ -364,7 +375,7 @@ def select_shape(x, y):
     """Detect if a shape is clicked based on the cursor position."""
     for roi in reversed(selected_rois):  # Reverse to prioritize last-drawn shapes
         if roi["shape"] == "ellipse":
-            if is_point_in_ellipse((x, y), roi["center"], roi["axes"], adjust_angle(roi["rotation_angle"])):
+            if is_point_in_ellipse((x, y), roi["center"], roi["axes"], adjust_angle(roi["rotation_angle"])): # We dont adjust angle for ellipse, bec we want to make neg rotation to check
                 return ("ellipse", roi)
         elif roi["shape"] == "circle":
             if is_point_in_circle((x, y), roi["center"], roi["radius"]):
@@ -388,9 +399,18 @@ def is_point_in_ellipse(point, center, axes, angle):
     rx, ry = axes
     
     translated_x, translated_y = x - cx, y - cy
-    
-    rotated_x, rotated_y = rotate_point_around_center((translated_x, translated_y), -angle)
-    
+    rotated_x, rotated_y = rotate_point_around_center((translated_x, translated_y), np.deg2rad(-angle))
+
+    # x = np.linspace(-100.0, 100.0, 1000)
+    # y = np.linspace(-100.0, 100.0, 1000)
+    # X, Y = np.meshgrid(x,y)
+    # F = X**2 / rx ** 2 + Y**2 / ry **2 
+    # plt.contour(X, Y, F, levels=[1], colors='blue', label="Axis-Aligned Ellipse")
+    # plt.scatter([0],[0], color='green', label="Point")
+    # plt.scatter([translated_x], [translated_y], color='red', label="Point")
+    # plt.scatter([rotated_x], [rotated_y], color='green', label="Point")
+    # plt.show()
+
     return (rotated_x**2) / rx**2 + (rotated_y**2) / ry**2 <= 1
 
 def is_point_in_circle(point, center, radius):
@@ -521,7 +541,6 @@ def draw_all_shapes(img):
             points_array = np.array(wrtocenter, dtype=np.int32).reshape((-1, 1, 2))
             cv2.polylines(img, [points_array], isClosed=True, color=color, thickness=2)
         elif roi["shape"] == "polygon":
-            # points = np.array(roi["points"], np.int32)
             rotp = [rotate_point_around_center(point, np.deg2rad(adjust_angle(roi["rotation_angle"]))) for point in roi["points"]]
             wrtocenter = [(point[0] + roi["center"][0], point[1] + roi["center"][1]) for point in rotp]
             points_array = np.array(wrtocenter, dtype=np.int32).reshape((-1, 1, 2))
