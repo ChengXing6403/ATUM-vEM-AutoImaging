@@ -1,0 +1,31 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Probe",
+  "description": "The definition of a probe to be used, for a beam that has already been specified.",
+  "version": "2.0",
+  "type": "object",
+  "properties": {
+    "AcceleratingVoltage": {
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json#",
+      "description": "Accelerating voltage (EHT) to be used."
+    },
+    "ProbeCurrent": {
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json#",
+      "description": "Probe current to be used."
+    },
+    "Id": {
+      "type": "string",
+      "description": "Unique identifier for the probe."
+    }
+  },
+  "anyOf": [
+    {
+      "required": ["Id"],
+      "description": "Requires only the Id."
+    },
+    {
+      "required": ["ProbeCurrent", "AcceleratingVoltage"],
+      "description": "Requires both ProbeCurrent and AcceleratingVoltage when the probe Id is not specified."
+    }
+  ]
+}

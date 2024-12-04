@@ -1,0 +1,64 @@
+{
+  "AutoBrightnessContrastSettings": {
+    "SE2": {
+      "Enabled": true,
+      "TargetRange": {
+        "Low": {
+          "Unit": "normalized",
+          "Value": 0.2
+        },
+        "High": {
+          "Unit": "normalized",
+          "Value": 0.8
+        }
+      },
+      "TargetQuantiles": {
+        "Low": {
+          "Unit": "normalized",
+          "Value": 0.02
+        },
+        "High": {
+          "Unit": "normalized",
+          "Value": 0.98
+        }
+      }
+    }
+  },
+  "BeamTuningSettings": {
+    "AfasMode": "FocusAndStig",
+    "AfasSearch": "CoarseAndFine",
+    "Detector": "SE2"
+  },
+  "Image": {
+    "Beam": {
+      "Name": "SEM"
+    },
+    "Probe": {
+      "Id":  "Some Probe ID"
+    },
+    "Protocol": {
+      "Id":  "Some Protocol ID",
+      "SimpleImagingContext": {
+        "Dwell": {
+          "Unit": "us",
+          "Value": 2.0
+        },
+        "LineAveraging": 1,
+        "PixelSize": {
+          "Unit": "m",
+          "Value": 1E-8
+        }
+      },
+      "Detectors": {
+        "SE2": {},
+        "InLens": {
+          "Brightness": {
+            "Value": 35.0,
+            "Unit": "%"
+          }
+        }
+      }
+    },
+    "Geometries": []
+  }
+}

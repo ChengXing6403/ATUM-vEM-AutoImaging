@@ -1,0 +1,50 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RhOrcGranule.DmsMetadata",
+    "description": "Minimum metadata a granule should place on elments created in the Rhodium DMS.",
+    "version": "2.0",
+    "type": "object",
+    "allOf": [
+        {
+            "$ref": "../RhDms/RhDms.Metadata.schema.json#"
+        }
+    ],
+    "properties": {
+        "RhMetadataType": {
+            "const": "RhOrcGranule"
+        },
+        "RhOrcGranule": {
+            "type": "object",
+            "properties": {
+                "Name": {
+                    "description": "Name of the granule",
+                    "type": "string"
+                },
+                "TypeId": {
+                    "description": "Type Id of the granule",
+                    "type": "string"
+                },
+                "Version": {
+                    "description": "Version of the granule that was executed",
+                    "type": "string"
+                },
+                "ParametersUri": {
+                    "description": "URI indicating where the granule parameters are persisted",
+                    "type": "string"
+                },
+                "ResultsUri": {
+                    "description": "URI indicating where the granule results are persisted",
+                    "type": "string"
+                },
+                "LogUri": {
+                    "description": "URI indicating where the granule log messages are persisted",
+                    "type": "string"
+                }
+            },
+            "required": [
+                "Name",
+                "Version"
+            ]
+        }
+    }
+}

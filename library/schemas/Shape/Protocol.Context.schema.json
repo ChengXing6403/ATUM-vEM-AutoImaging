@@ -1,0 +1,50 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ProtocolContext",
+  "description": "The contents of the probe-specific protocol values for a protocol, to get them or set overrides as granule inputs.",
+  "version": "2.1",
+  "type": "object",
+  "properties": {
+    "Defocus": {
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json",
+      "description": "The amount of beam defocus, or change in WD, applied when the patterning will take place.  Defocus can be used to make the beam profile, current density more uniform and therefore help with the end results.  Defocus is typically used for larger FIB probe current."
+    },
+    "DitheringU": {
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json",
+      "description": "The amount of dithering along the U direction.  It is specified in unit of length (m), but it might be handy for a UI to be able to specify it using percentage of the spacing U as 100% of spacing U is what should normally be used."
+    },
+    "DitheringV": {
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json",
+      "description": "The amount of dithering along the V direction.  It is specified in unit of length (m), but it might be handy for a UI to be able to specify it using percentage of the spacing V as 100% of spacing V is what should normally be used."
+    },
+    "Dwell": {
+      "description": "The time spent on each dwell point.",
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+    },
+    "Rate": {
+      "description": "The conversion factor between dose and depth/height.  When the end-point is specified in depth/height, the depth/height needs to be converted to a dose using the rate.",
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+    },
+    "RefreshU": {
+      "description": "The time taken by the beam to come back at the beginning of the line for the next line.  The beam is blanked during the Refresh time. The Refresh U is ignore for raster style 'Line Mill', 'Double Sepertine', 'Serpentine' and 'Fast Mill'.  Normally, the Refresh U is specified in µs.",
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+    },
+    "RefreshV": {
+      "description": "The time taken by the beam to come back at the beginning of the line for the next frame.  The Refresh V is ignore for 'Double Serpentine', 'Line Mill' and 'Fast Mill' raster styles. The beam is blanked during the Refresh time. Normally, the Refresh V is specified in µs.",
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+    },
+    "SpacingU": {
+      "description": "The spacing between two consecuting dwell points along the short patterning direction.  The patterning angle will change the The UI should be able to specify the spacing as a fraction of the spot size of the probe.",
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+    },
+    "SpacingV": {
+      "description": "The spacing between two consecuting dwell points along the along patterning direction.  The UI should be able to specify the spacing as a fraction of the spot size of the probe.",
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+    },
+    "Offset": {
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json",
+      "description": "The offset will increase or reduced (negative value) the geometric footprint a shape by a certain amount."
+    }
+  },
+  "additionalProperties": false
+}

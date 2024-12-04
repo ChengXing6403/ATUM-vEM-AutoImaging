@@ -1,0 +1,31 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RhDms.Metadata",
+    "description": "The minimum metadata that should be included on any Rhodium DMS element",
+    "version": "2.1",
+    "type": "object",
+    "properties": {
+        "RhMetadataType": {
+            "type": "string",
+            "description": "A reserved string indicating what type of metadata this is, typically this will matcha schema name"
+        },
+        "RhMetadataVersion": {
+            "type": "string"
+        },
+        "RhMetadataCreatedOn": {
+            "description": "The timestamp the format of the metadata was established. Not the time when the data was generated.",
+            "type": "string",
+            "format": "date-time"
+        },
+        "RhMetadataCreatedBy": {
+            "description": "The name of the application that created the metadata.",
+            "type": "string"
+        }
+    },
+    "required": [
+        "RhMetadataType",
+        "RhMetadataVersion",
+        "RhMetadataCreatedOn",
+        "RhMetadataCreatedBy"
+    ]
+}

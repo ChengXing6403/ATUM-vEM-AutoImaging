@@ -1,0 +1,60 @@
+{
+    "Name": "SEM",
+    "Focus": {
+        "Value": 0.0092536760494113,
+        "Unit": "m"
+    },
+    "ScanRotation": {
+        "Value": 0,
+        "Unit": "deg"
+    },
+    "Shift": {
+        "X": {
+            "Value": 0,
+            "Unit": "m"
+        },
+        "Y": {
+            "Value": 0,
+            "Unit": "m"
+        }
+    },
+    "Stig": {
+        "X": {
+            "Value": -4.29425001144409,
+            "Unit": "%"
+        },
+        "Y": {
+            "Value": 1.43735003471375,
+            "Unit": "%"
+        }
+    },
+    "Fov": {
+        "Value": 107.153427124023,
+        "Unit": "um"
+    },
+    "DynamicFocus": {
+        "Mode": "None",
+        "AtlasDynamicFocus": {
+            "Enabled": false,
+            "OriginalFocus": {
+                "Value": 0,
+                "Unit": "m"
+            },
+            "Angle": {
+                "Value": 0,
+                "Unit": "deg"
+            },
+            "YImageCenter": {
+                "Value": 0,
+                "Unit": "m"
+            }
+        },
+        "EoBoardDynamicFocus": {
+            "Enabled": false,
+            "FcfSetting": {
+                "Value": 0,
+                "Unit": "%"
+            }
+        }
+    }
+}

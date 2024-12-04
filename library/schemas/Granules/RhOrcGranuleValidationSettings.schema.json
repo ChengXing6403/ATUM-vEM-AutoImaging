@@ -1,0 +1,16 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RhOrcGranuleValidationSettings",
+    "description": "Settings to configure the output of validation on any granule, such as validation image confiuguration.",
+    "version": "2.0",
+    "type": "object",
+    "properties": {
+        "Images": {
+            "type": "array",
+            "items": {
+                "$ref": "../Shape/Shape.schema.json"
+            }
+        },
+        "additionalProperties": false
+    }
+}  

@@ -1,0 +1,10 @@
+{
+  "Image": {
+    "Beam": {
+      "Name": "SEM"
+      },
+    "Protocol": {
+      "Id": "SomeProtocolId"
+      }
+    }
+}

@@ -1,0 +1,9 @@
+{
+    "Id": "Coarse Trench",
+    "SimpleImagingContext": {
+        "Dwell": {
+            "Unit": "us",
+            "Value": 2.5
+        }
+    }
+}

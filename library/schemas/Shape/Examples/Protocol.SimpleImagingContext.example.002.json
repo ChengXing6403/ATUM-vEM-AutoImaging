@@ -1,0 +1,7 @@
+{
+    "Dwell": {
+        "Value": 2,
+        "Unit": "us"
+    },
+    "LineAveraging": 3
+}

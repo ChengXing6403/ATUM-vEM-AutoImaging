@@ -1,0 +1,13 @@
+{
+    "Id": "Coarse Trench",
+    "Context": {
+        "Dwell": {
+            "Unit": "us",
+            "Value": 2.5
+        },
+        "SpacingU": {
+            "Unit": "nm",
+            "Value": 22
+        }
+    }
+}

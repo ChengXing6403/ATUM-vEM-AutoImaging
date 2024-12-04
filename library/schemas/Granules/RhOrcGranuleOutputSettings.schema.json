@@ -1,0 +1,48 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RhOrcGranuleOutputSettings",
+    "description": "How to specify the location and nature of granule outputs, including logging.",
+    "version": "2.0",
+    "type": "object",
+    "properties": {
+        "OutputUri": {
+            "oneOf": [
+                {
+                  "type": "string",
+                  "description": "Used to specify a single output location."
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description":"Used to specify multiple output locations."
+                }
+              ],
+              "description": "The location where all the data will be saved.  It can be a single location (string) or multiple location (array).  When saving to the Rh DMS, the output must be prefixed by the 'rhdms:\/\/'. When saving to files, it must be prefixed by 'file:///' followed by the path where to save the data."
+        },
+        "ProjectRoot": {
+            "type": "string",
+            "description": "When Rh DMS storage is used, the project where to store all the data can be specified.  If the ProjectRoot is not specified, a new project will be created and its ID will be stored in the ProjectRoot to be retrieved by any one interested in knowing where the data is stored."
+        },
+        "GranuleRoot": {
+            "type": "string",
+            "description": "The generic item in the Rh DMS where the granule information will be stored.  It can be specified or left empty. If left empty, the "
+        },
+        "LoggingRootUri": {
+            "type": "string",
+            "description": ""
+        },
+        "LoggingMinSeverity": {
+          "type": "string",
+          "enum": [
+            "Trace",
+            "Debug",
+            "Info",
+            "Warning",
+            "Error"
+          ]
+        }
+    },
+    "additionalProperties": false
+}
