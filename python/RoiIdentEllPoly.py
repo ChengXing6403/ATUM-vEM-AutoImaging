@@ -1,14 +1,21 @@
+#############################################################
+#  Takes the DMS ID of the image aquisition
+#  Allows for user to select High Resolution areas with a variety or shape options and other settings.
+# -----------------------------------------------------------
+# Humza Iqbal
+# Started: November 15, 2024
+#############################################################
+
 from fix_imports import *
 import RhDmsUtils as Rh
 
 import json
 import sys
 import cv2
-# from screeninfo import get_monitors
 import grpc
 import numpy as np
 from PIL import Image
-import matplotlib.pyplot as plt
+# import matplotlib.pyplot as plt
 
 
 # REFERENCE roi_selection_doc.txt for code documentation
@@ -59,12 +66,12 @@ def main():
             # Prepare JSON output with selected ROIs
             json_output = []
             for roi in rois:
-                # Scale helper function
+                # Scale helper function - to scale to [-0.5, 0.5]^2 normalized cords
                 def scale_to_original(x, y):
                     sx, sy = scaling_factors
-                    # print(f"OG ({x}, {y}). Scaled ({x * sx}, {y * sy}). ScaleFactors ({sx}, {sy})")
                     return x * sx, y * sy
 
+                # shapes to JSON. rotation_angle is contained in [0, 360]. we also move the origin of the image from top left to center
                 if roi["shape"] == "ellipse":
                     scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
                     scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
@@ -98,7 +105,6 @@ def main():
                         }
                     })
                 elif roi["shape"] == "polygon":
-                    # print(f"Og Center: {roi["center"]}, Og Nodes: {roi["points"]}, New Center {scale_to_original(roi["center"][0], roi["center"][1])}, New Nodes: {[scale_to_original(point[0] + roi["center"][0], point[1] + roi["center"][1]) for point in roi["points"]]}")
                     scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
                     scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
                     scaled_points = [scale_to_original(point[0], point[1]) for point in roi["points"]]
@@ -152,11 +158,9 @@ def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name):
     if len(img_cv.shape) == 2:  # If grayscale, convert to BGR
         img_cv = cv2.cvtColor(img_cv, cv2.COLOR_GRAY2BGR)
 
-    s = np.shape(img_cv)
-    # img_center = (s[0]//2, s[1]//2)
+    # set global values so we can resize to normalized cords later
     img_center = (0.5, 0.5)
     resized_img_cv = resize_image_to_screen(img_cv) # Here we resize
-
     s = np.shape(resized_img_cv)
     scaling_factors = (1/s[0], 1/s[1])
 
@@ -195,14 +199,12 @@ def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name):
     return selected_rois
 
 def resize_image_to_screen(img):
-    # screen_width = 1980
-    # screen_height = 1080
+    # HARD coded, can use lib to fix this
     global scaling_factors
     max_height = int(920 * 0.8)
     
     if img.shape[0] > max_height:
         new_width = int(img.shape[1] * max_height / img.shape[0])
-        # scaling_factors = (img.shape[1] / new_width, img.shape[0] / max_height)
         return cv2.resize(img, (new_width, max_height))
     
     return img
@@ -340,7 +342,6 @@ def handle_rotation(event, x, y):
         rotation_angle = np.arctan2(-(y - center[1]), x - center[0]) * (180 / np.pi) - tmpangle  * (180 / np.pi)  # Convert to degrees
         if rotation_angle < 0:
             rotation_angle = 360 + rotation_angle
-        print(rotation_angle)
         shape_data["rotation_angle"] = strangle + rotation_angle  # Update rotation
     elif event == cv2.EVENT_LBUTTONUP:
         selected_shape = None  # Deselect
@@ -426,7 +427,6 @@ def is_point_in_polygon(point, vertices):
 
 def set_mode(new_mode):
     global mode, selected_shape
-    # print(f"Mode set to {new_mode}") # Comment this out, only output should be the JSON string.
     mode = new_mode
     selected_shape = None  # Clear any selected shape when changing modes
 
@@ -550,6 +550,3 @@ def draw_all_shapes(img):
 
 if __name__ == "__main__":
     main()
-
-
-# Add top of images. change resize thing.
