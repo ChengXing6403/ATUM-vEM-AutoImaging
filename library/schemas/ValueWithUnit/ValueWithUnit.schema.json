@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "ValueWithUnit",
   "description": "Defines a matching pair of value and unit to enforce explicit units on values.",
-  "version": "2.0",
+  "version": "2.1",
   "type": "object",
   "properties": {
     "Value": {
@@ -15,5 +15,6 @@
       "$ref": "Units.schema.json#/definitions/Unit"
     }
   },
-  "required": [ "Value", "Unit" ]
+  "required": [ "Value", "Unit" ],
+  "additionalProperties": false
 }

@@ -1,0 +1,9 @@
+{
+    "OutputUri": [
+        "rhdms:\/\/127.0.0.1:50051"
+    ],
+    "ProjectRoot": "",
+    "GranuleRoot": "",
+    "LoggingRootUri": "",
+    "LoggingMinSeverity": "Info"
+}

@@ -1,0 +1,12 @@
+{
+    "Beam": {
+        "Name": "SEM"
+    },
+    "Probe": {
+        "Id": "SomeProbeId"
+    },
+    "Protocol": {
+        "Id": "SomeProtocolId"
+    },
+    "Geometries": []
+}

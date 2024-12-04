@@ -1,0 +1,245 @@
+{
+  "AcquisitionPlane": "Wedge",
+  "ScanRotationOffset": {
+    "Value": 5,
+    "Unit": "deg"
+  },
+  "Image": {
+    "Beam": {
+      "Name": "SEM",
+      "Fov": {
+        "Value": 50E-6,
+        "Unit": "m"
+      },
+      "DynamicFocus": {
+        "Mode": "EoBoardDynamicFocus",
+        "EoBoardDynamicFocus": {
+          "FcfSetting": {
+            "Unit": "%",
+            "Value": 2.33
+          }
+        }
+      }
+    },
+    "Probe": {
+      "Id": "SEM Low kV C Depo"
+    },
+    "Protocol": {
+      "Id": "SomeProtocolId",
+      "EndPoint": {
+        "FrameCount": 4
+      },
+      "Detectors": {
+        "SE2": {},
+        "InLens": {}
+      },
+      "SimpleImagingContext": {
+        "Dwell": {
+          "Value": 1E-6,
+          "Unit": "s"
+        },
+        "LineAveraging": 2,
+        "PixelSize": {
+          "Value": 1.0E-9,
+          "Unit": "m"
+        }
+      },
+      "Processing": {
+        "Dcfi": {
+          "ExcludeFirstFrames": 1,
+          "FramesToIntegrate": 3,
+          "ReferenceFrame": "First"
+        }
+      }
+    },
+    "Geometries": [
+      {
+        "Rectangle": {
+          "Width": {
+            "Value": 50E-6,
+            "Unit": "m"
+          },
+          "Height": {
+            "Value": 50E-6,
+            "Unit": "m"
+          },
+          "Offset": {
+            "X": {
+              "Value": 1E-6,
+              "Unit": "m"
+            },
+            "Y": {
+              "Value": -2.3E-6,
+              "Unit": "m"
+            }
+          },
+          "Rotation": {
+            "Value": 0.0,
+            "Unit": "deg"
+          }
+        }
+      }
+    ]
+  },
+  "BeamTuningSettings": {
+    "AfasMode": "FocusAndStig",
+    "AfasSearch": "CoarseAndFine",
+    "Detector": "SE2",
+    "CoarseTargetArea": {
+      "Rectangle": {
+        "Width": {
+          "Value": 50E-6,
+          "Unit": "m"
+        },
+        "Height": {
+          "Value": 50E-6,
+          "Unit": "m"
+        },
+        "Offset": {
+          "X": {
+            "Value": 1E-6,
+            "Unit": "m"
+          },
+          "Y": {
+            "Value": -2.3E-6,
+            "Unit": "m"
+          }
+        },
+        "Rotation": {
+          "Value": 0.0,
+          "Unit": "deg"
+        }
+      }
+    },
+    "FineTargetArea": {
+      "Rectangle": {
+        "Width": {
+          "Value": 50E-6,
+          "Unit": "m"
+        },
+        "Height": {
+          "Value": 50E-6,
+          "Unit": "m"
+        },
+        "Offset": {
+          "X": {
+            "Value": 1E-6,
+            "Unit": "m"
+          },
+          "Y": {
+            "Value": -2.3E-6,
+            "Unit": "m"
+          }
+        },
+        "Rotation": {
+          "Value": 0.0,
+          "Unit": "deg"
+        }
+      }
+    }
+  },
+  "AutoBrightnessContrastSettings": {
+    "SE2": {
+      "Enabled": true,
+      "TargetRange": {
+        "Low": {
+          "Unit": "normalized",
+          "Value": 0.2
+        },
+        "High": {
+          "Unit": "normalized",
+          "Value": 0.8
+        }
+      },
+      "TargetQuantiles": {
+        "Low": {
+          "Unit": "normalized",
+          "Value": 0.02
+        },
+        "High": {
+          "Unit": "normalized",
+          "Value": 0.98
+        }
+      },
+      "TargetArea": {
+        "Geometry": {
+          "Rectangle": {
+            "Width": {
+              "Value": 50E-6,
+              "Unit": "m"
+            },
+            "Height": {
+              "Value": 50E-6,
+              "Unit": "m"
+            },
+            "Offset": {
+              "X": {
+                "Value": 1E-6,
+                "Unit": "m"
+              },
+              "Y": {
+                "Value": -2.3E-6,
+                "Unit": "m"
+              }
+            },
+            "Rotation": {
+              "Value": 0.0,
+              "Unit": "deg"
+            }
+          }
+        }
+      }
+    },
+    "InLens": {
+      "Enabled": true,
+      "TargetRange": {
+        "Low": {
+          "Unit": "normalized",
+          "Value": 0.2
+        },
+        "High": {
+          "Unit": "normalized",
+          "Value": 0.8
+        }
+      },
+      "TargetQuantiles": {
+        "Low": {
+          "Unit": "normalized",
+          "Value": 0.02
+        },
+        "High": {
+          "Unit": "normalized",
+          "Value": 0.98
+        }
+      },
+      "TargetArea": {
+        "Geometry": {
+          "Rectangle": {
+            "Width": {
+              "Value": 50E-6,
+              "Unit": "m"
+            },
+            "Height": {
+              "Value": 50E-6,
+              "Unit": "m"
+            },
+            "Offset": {
+              "X": {
+                "Value": 1E-6,
+                "Unit": "m"
+              },
+              "Y": {
+                "Value": -2.3E-6,
+                "Unit": "m"
+              }
+            },
+            "Rotation": {
+              "Value": 0.0,
+              "Unit": "deg"
+            }
+          }
+        }
+      }
+    }
+  }
+}

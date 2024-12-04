@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "SimpleImagingContext",
+  "description": "The probe-specific simple setting of a simple imaging protocol.  the structure used to get them, or set overrides on a granule.",
+  "version": "2.0",
+  "type": "object",
+  "properties": {
+    "Dwell": {
+      "description": "The time spent on each dwell point.",
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+    },
+    "PixelSize": {
+      "description": "The pixel size of the image to be acquired.  If FOV, PixelCount and PixelSize are all specified, PixelCount and PixelSize take precedent over FOV.",
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+    },
+    "PixelCount": {
+      "description": "The number of pixels in the entire field of view.  If FOV, PixelCount and PixelSize are all specified, PixelCount and PixelSize take precedent over FOV.",
+      "type": "integer"
+    },
+    "LineAveraging": {
+      "description": "The amount of line averaging used.",
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "additionalProperties": false
+}

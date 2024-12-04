@@ -1,0 +1,21 @@
+{
+    "Fov": {
+        "Unit": "um",
+        "Value": 50
+    },
+    "DynamicFocus": {
+        "Mode": "AtlasDynamicFocus",
+        "EoBoardDynamicFocus": {
+            "Enabled": true,
+            "FcfSetting": {
+                "Unit": "%",
+                "Value": 2.33
+            }
+        }
+    },
+    "ScanRotation": {
+        "Value": 0.32,
+        "Unit": "rad"
+    },
+    "Name": "SEM"
+}

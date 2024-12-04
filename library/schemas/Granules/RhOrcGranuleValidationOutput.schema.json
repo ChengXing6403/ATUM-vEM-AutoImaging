@@ -1,0 +1,25 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "RhOrcGranuleValidationOutput",
+    "description": "The granule produces generic items from its execution.  This is a read-only parameter and should be retreieved when the granule execution has ended. The RhOrcGranuleValidationOutputs should be used to retrieve the IDs of those generic items.  There are three output generic items; the BeforeRoot, AfterRoot and GranuleResults.",
+    "version": "2.0",
+    "type": "object",
+    "properties": {
+        "BeforeRoot": {
+            "type": "string",
+            "description": "The ID of the placeable where the before validation image."
+        },
+        "AfterRoot": {
+            "type": "string",
+            "description": "The ID of the placeable where the after validation image."
+        },
+        "GranuleResults": {
+            "type": "string",
+            "description": "The ID of the generic item containing the granule results.  Only populated if the granule produces results."
+        },
+        "Granule": {
+            "type": "string",
+            "description": "The ID of the generic item created by the granule."
+        }
+    }
+}

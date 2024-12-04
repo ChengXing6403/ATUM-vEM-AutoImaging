@@ -1,0 +1,27 @@
+{
+    "Id": "Coarse Trench",
+    "Name": "Some Protocol Name",
+    "Intent": "SimpleImaging",
+    "SimpleImagingContext": {
+        "Dwell": {
+            "Unit": "us",
+            "Value": 2.5
+        },
+        "PixelCount": 1024,
+        "LineAveraging": 3
+    },
+    "EndPoint": {
+        "FrameCount": 7
+    },
+    "Detectors": {
+        "SE2": {},
+        "InLens": {}
+    },
+    "Processing": {
+        "Dcfi": {
+            "ExcludeFirstFrames": 2,
+            "FramesToIntegrate": 5,
+            "ReferenceFrame": "First"
+        }
+    }
+}

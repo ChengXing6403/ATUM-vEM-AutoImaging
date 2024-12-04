@@ -1,0 +1,118 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "pcsgAutoGrabImage",
+  "description": "The AutoGrabImage input parameter for the pcsgAutoGrabImage granule for Rh Orchestration",
+  "version": "2.0",
+  "type": "object",
+  "definitions": {
+    "RhOrcSingleDetectorAutoBrightnessContrastSettings": {
+      "type": "object",
+      "properties": {
+        "Enabled": {
+          "type": "boolean"
+        },
+        "TargetRange": {
+          "$ref": "../Common/Common.schema.json#/definitions/RhOrcRange"
+        },
+        "TargetQuantiles": {
+          "$ref": "../Common/Common.schema.json#/definitions/RhOrcRange"
+        },
+        "TargetArea": {
+          "$ref": "#/definitions/RhOrcAutoFunctionTargetArea"
+        }
+      },
+      "required": [
+        "Enabled",
+        "TargetRange",
+        "TargetQuantiles"
+      ],
+      "additionalProperties": false
+    },
+    "RhOrcAutoFunctionTargetArea": {
+      "type": "object",
+      "description": "Specify an area that is usable for the autofunction to be executed on. Only supports rectangle for now.",
+      "Rectangle": {
+        "$ref": "../Shape/Geometry.schema.json#/definitions/Rectangle"
+      }
+    },
+    "RhOrcAutoBrightnessContrastSettings": {
+      "type": "object",
+      "patternProperties": {
+        "^.*$": {
+          "$ref": "#/definitions/RhOrcSingleDetectorAutoBrightnessContrastSettings"
+        }
+      },
+      "additionalProperties": false
+    },
+    "RhOrcBeamTuningSettings": {
+      "description": "All the settings related to the autofocus and autostig.",
+      "properties": {
+        "AfasMode": {
+          "type": "string",
+          "description": "Which auto beam tuning function to be executed for the autotuning of the beam.",
+          "enum": [
+            "None",
+            "Focus",
+            "Stig",
+            "FocusAndStig"
+          ]
+        },
+        "AfasSearch": {
+          "type": "string",
+          "description": "What range of auto beam tuning function will be used.  Coarse is always executed before fine.",
+          "enum": [
+            "Fine",
+            "Coarse",
+            "CoarseAndFine"
+          ]
+        },
+        "Detector": {
+          "type": "string",
+          "description": "The detector to be used for the auto beam tuning functions.  If not specified, the primary detector of the image will be used."
+        },
+        "CoarseTargetArea": {
+          "$ref": "#/definitions/RhOrcAutoFunctionTargetArea",
+          "description": "The target area used for the coarse autofocus and autostig. If not specified, it will use the image ROI."
+        },
+        "FineTargetArea": {
+          "$ref": "#/definitions/RhOrcAutoFunctionTargetArea",
+          "description": "The target area used for the fine autofocus and autostig. If not specified, it will use the image ROI."
+        }
+      },
+      "required": [
+        "AfasMode",
+        "AfasSearch"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "Image": {
+      "$ref": "../Shape/Shape.schema.json"
+    },
+    "AcquisitionPlane": {
+      "type": "string",
+      "description": "The plane on which the image is acquired. The 'Wedge' is the surface created by the FIB milling.  The 'TopSurface' is the top surface of the sample, typically, normal to the SEM column.",
+      "enum": [
+        "Wedge",
+        "TopSurface"
+      ]
+    },
+    "ScanRotationOffset": {
+      "description": "An offset applied to the current scan rotation of the column used for imaging.  The offset is removed when the granule is finalized.",
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+    },
+    "BeamTuningSettings": {
+      "description": "All the settings related to the autofocus and autostig.",
+      "$ref": "#/definitions/RhOrcBeamTuningSettings"
+    },
+    "AutoBrightnessContrastSettings": {
+      "description": "All the settings related to the execution of auto brightness and contrast. One settings per detector.",
+      "$ref": "#/definitions/RhOrcAutoBrightnessContrastSettings"
+    }
+  },
+  "required": [
+    "Image"
+  ],
+  "additionalProperties": false
+}
