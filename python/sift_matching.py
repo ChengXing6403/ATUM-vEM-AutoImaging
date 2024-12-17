@@ -1,0 +1,252 @@
+#############################################################
+#  works on microscope!!
+# -----------------------------------------------------------
+# Humza Iqbal
+# Started: December 10, 2024
+#############################################################
+
+from fix_imports import *
+import RhDmsUtils as Rh
+import grpc
+
+import os
+import json
+import cv2
+import sys
+from PIL import Image
+import numpy as np
+from RoiIdentEllPoly import displayAcquisition_ROI
+from RoiIdentEllPoly import Normalize_Scale
+
+
+G_CLIENT_ID = Rh.GenerateNewClientId()
+
+def stitch_images(img1, img2):
+    gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY)
+    gray2 = cv2.cvtColor(img2, cv2.COLOR_BGR2GRAY)
+    
+    # Use SIFT to detect and compute key points and descriptors
+    sift = cv2.SIFT_create()
+    scale_factor = 0.25
+    kp1_full = []
+    kp2_full = []
+    # kp1_full, des1 = sift.detectAndCompute(gray1, None)
+    # kp2_full, des2 = sift.detectAndCompute(gray2, None)
+
+    resize1 = cv2.resize(gray1, (0, 0), fx=scale_factor, fy=scale_factor)
+    resize2 = cv2.resize(gray2, (0, 0), fx=scale_factor, fy=scale_factor)
+    kp1, des1 = sift.detectAndCompute(resize1, None)
+    kp2, des2 = sift.detectAndCompute(resize2, None)
+    for kp in kp1:
+        kp1_full.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
+    
+    for kp in kp2:
+        kp2_full.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
+
+    # Find matches between descriptors
+    bf = cv2.BFMatcher(cv2.NORM_L2, crossCheck=True)
+    matches = bf.match(des1, des2)
+    matches = sorted(matches, key=lambda x: x.distance)
+
+    # Extract locations of matched keypoints & Compute the affine transformation matrix (translation only)
+    src_pts = np.float32([kp1_full[m.queryIdx].pt for m in matches]).reshape(-1, 1, 2)
+    dst_pts = np.float32([kp2_full[m.trainIdx].pt for m in matches]).reshape(-1, 1, 2)
+    M, _ = cv2.estimateAffinePartial2D(src_pts, dst_pts) #RANSAC is default method
+
+    h, w = img1.shape[:2]
+    # Top-left corner (0,0)
+    # Bottom-right corner (w,h)
+
+    # Transform top-left
+    ntl_x = M[0,0]*0 + M[0,1]*0 + M[0,2]
+    ntl_y = M[1,0]*0 + M[1,1]*0 + M[1,2]
+    ntl = (ntl_x, ntl_y)
+
+    # Transform bottom-right
+    nbr_x = M[0,0]*w + M[0,1]*h + M[0,2]
+    nbr_y = M[1,0]*w + M[1,1]*h + M[1,2]
+    nbr = (nbr_x, nbr_y)
+
+    return ntl, nbr
+
+
+def save_features(image_path, cropped_path, roi, feature_file):
+    # Save arrays in a single npz file (fastest for large arrays)
+    np.savez(feature_file, cropped_path=cropped_path, roi=roi, image_path=image_path)
+
+
+def load_features(feature_file):
+    data = np.load(feature_file, allow_pickle=True)
+    roi = data['roi']
+    cropped_path = data['cropped_path']
+    image_path = data['image_path'].item()
+    return image_path, cropped_path, roi
+
+
+def draw_fitted_img(img, tl, br, op):
+    # Helper to show imgs throughout process and testing.
+    s = np.shape(img)
+    w = 920 # this is kinda messed up, squishes images sometimes.
+    rimg = cv2.resize(img, (w, int(w * (s[1] / s[0]))))
+    sp = np.shape(rimg)
+    if op:
+        ntl = (int(tl[0] * (sp[0] / s[0])), int(tl[1] * (sp[1] / s[1])))
+        nbr = (int(br[0] * (sp[0] / s[0])), int(br[1] * (sp[1] / s[1])))
+
+        cv2.rectangle(rimg, ntl, nbr, (255, 0, 0), 2)
+
+    cv2.imshow("Select ROI", rimg)
+    cv2.waitKey(0)
+
+
+def process_first_image(image_path, img_name, output_folder):
+    """Process the first image with ROI selection."""
+    image = cv2.imread(image_path)
+    rois, scaling_factors, img = displayAcquisition_ROI("671a6ea12e87802ced00b7b1", None, None, "Overview", 1, image)
+
+    if not rois[0]:
+        print("No ROI selected.")
+        return
+
+    tmp_json = []
+    Normalize_Scale(tmp_json, rois, scaling_factors)
+    
+    # handles rectangle without rotation, only handles one. error chec that
+    for item in tmp_json:
+        # Check if the current dictionary has a 'Rectangle' key
+        if 'Rectangle' not in item:
+            # If not a rectangle, ignore and continue
+            continue
+
+        rect = item['Rectangle']
+        offset_x = rect['Offset']['X']['Value']
+        offset_y = rect['Offset']['Y']['Value']
+        width_val = rect['Width']['Value']
+        height_val = rect['Height']['Value']
+        rotation_deg = rect['Rotation']['Value']
+
+        s = np.shape(image)
+        img_center_x = s[0] / 2
+        img_center_y = s[1] / 2
+
+        offset_x = (offset_x + 0.5) * s[0]
+        offset_y = (offset_y + 0.5) * s[1]
+        width_val = width_val * s[0]
+        height_val = height_val * s[1]
+
+        half_w = width_val / 2.0
+        half_h = height_val / 2.0
+
+        # Determine top-left and bottom-right coordinates
+        top_left = (offset_x - half_w, offset_y - half_h)
+        bottom_right = (offset_x + half_w, offset_y + half_h)
+
+        top_left = (top_left[0], int(s[1] - top_left[1]))
+        bottom_right = (bottom_right[0], int(s[1] - bottom_right[1]))
+        
+        draw_fitted_img(image, top_left, bottom_right, True)
+
+        # keypoints, descriptors = perform_sift_ROI(image, top_left, bottom_right)
+        cropped_image = image[int(bottom_right[1]):int(top_left[1]), int(top_left[0]):int(bottom_right[0])]
+
+        draw_fitted_img(cropped_image, None, None, False)
+
+        cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
+        cv2.imwrite(cropped_path, cropped_image)
+        save_features(image_path, cropped_path, (top_left, bottom_right), os.path.join(output_folder, f"metadata_{img_name}"))
+    
+    return tmp_json
+
+
+def process_next_image(image_path, img_name, output_folder):
+    """Process subsequent images using SIFT stitching."""
+    npz_files = sorted([f for f in os.listdir(output_folder) if f.startswith('metadata_') and f.endswith('.npz')])
+    if not npz_files:
+        print("No previous metadata found.")
+        return
+
+    prev_metadata_file = npz_files[-1]
+    full_path = os.path.join(output_folder, prev_metadata_file)
+    prev_image_path, cropped_path, prev_roi = load_features(full_path)
+
+    old_cropped_image = cv2.imread(str(cropped_path))
+    image = cv2.imread(str(image_path))
+    top_left, bottom_right = stitch_images(old_cropped_image, image)
+
+    s = np.shape(image)
+    # no reflection done
+    top_left = (top_left[0], int(top_left[1]))
+    bottom_right = (bottom_right[0], int(bottom_right[1]))
+
+    draw_fitted_img(image, top_left, bottom_right, True)
+
+    cropped_image = image[int(top_left[1]):int(bottom_right[1]), int(top_left[0]):int(bottom_right[0])]
+
+    draw_fitted_img(cropped_image, None, None, False)
+
+    cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
+    cv2.imwrite(cropped_path, cropped_image)
+    save_features(image_path, cropped_path, (top_left, bottom_right), os.path.join(output_folder, f"metadata_{img_name}"))
+
+
+def dir_size(path):
+    # Ensure the path is a directory
+    if not os.path.isdir(path):
+        raise ValueError(f"Provided path '{path}' is not a directory.")
+    
+    # Check if the directory list is empty
+    return len(os.listdir(path))
+
+
+def main():
+    if len(sys.argv) != 2:
+        print("Usage: script.py <input1>") # added a testing flag
+        sys.exit(1)
+
+    global G_CLIENT_ID
+
+    try:
+        acqId = sys.argv[1]
+
+        with Rh.Open_gRPC_connection_to_DMS() as dms_channel:
+            dms_stub = Rh.RhodiumDataModel_grpc.ModelManagementStub(dms_channel)
+
+            # Display the acquisition image and allow user to select ROIs
+            buffer = Rh.GetAquisitionAsImageBuffer(acquisitionId=acqId, dms_stub=dms_stub, clientId=G_CLIENT_ID)
+            if buffer is None:
+                print(f'ERROR: Could not get image buffer for name="Pic" acquisitionId="{acqId}"') # changed
+                return []
+
+            # Convert buffer to PIL Image
+            imageSize = buffer.shape
+            image = Image.frombuffer(mode='L', size=imageSize, data=buffer)
+            input_folder = "NBIF-precision-imaging\python\img_for_mic"
+            output_folder = "processed_images"
+
+            cv2.imwrite(os.path.join(input_folder, f"tif_{dir_size(output_folder) + 1}.tif"), image)
+            os.makedirs(output_folder, exist_ok=True)
+
+            image_files = sorted([f for f in os.listdir(input_folder) if f.lower().endswith(('tif'))])
+
+            if not image_files:
+                print("No images found in input folder.")
+                return
+
+            # print("Processing first image...")
+            if dir_size(output_folder) == 0:
+                json = process_first_image(os.path.join(input_folder, image_files[0]), image_files[0], output_folder)
+                print(json.dumps(json, indent=4))
+            else:
+                image_files = image_files[1:]  # Skip the first file
+
+                for image_file in image_files:
+                    # print(f"Processing next image: {image_file}")
+                    process_next_image(os.path.join(input_folder, image_file), image_file, output_folder)
+
+
+    except grpc.RpcError as e:
+        Rh.handle_gRPC_error(e)
+
+
+if __name__ == "__main__":
+    main()
