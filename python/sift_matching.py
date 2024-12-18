@@ -99,6 +99,38 @@ def draw_fitted_img(img, tl, br, op):
     cv2.waitKey(0)
 
 
+def convert_rect_to_fibics(image, tl, br):
+    jsons = []
+    s = np.shape(image)
+    scaling_factors = (1/s[0], 1/s[1])
+
+    def scale_to_original(x, y):
+        sx, sy = scaling_factors
+        return x * sx, y * sy
+    
+    center = np.mean([tl, br], axis=0)
+    center = (center[0] - s[0] / 2, center[1] - s[1] / 2)
+    center = (center[0] * scaling_factors[0], center[1] * scaling_factors[1])
+
+    h = (br[0] - tl[0])
+    h = h * scaling_factors[0]
+    w = (br[1] - tl[1])
+    w = w * scaling_factors[1]
+
+    jsons.append({
+                "Rectangle": {
+                    "Offset": {
+                        "X": {"Value": center[0], "Unit": "px"},
+                        "Y": {"Value": center[1], "Unit": "px"}
+                    },
+                    "Width": {"Value": w, "Unit": "px"},
+                    "Height": {"Value": h, "Unit": "px"},
+                    "Rotation": {"Value": 0, "Unit": "deg"}
+                }
+            })
+    return jsons
+
+
 def process_first_image(image_path, img_name, output_folder):
     """Process the first image with ROI selection."""
     image = cv2.imread(image_path)
@@ -188,6 +220,10 @@ def process_next_image(image_path, img_name, output_folder):
     cv2.imwrite(cropped_path, cropped_image)
     save_features(image_path, cropped_path, (top_left, bottom_right), os.path.join(output_folder, f"metadata_{img_name}"))
 
+    jsons = convert_rect_to_fibics(image, top_left, bottom_right)
+
+    return jsons
+
 
 def dir_size(path):
     # Ensure the path is a directory
@@ -234,14 +270,15 @@ def main():
 
             # print("Processing first image...")
             if dir_size(output_folder) == 0:
-                json = process_first_image(os.path.join(input_folder, image_files[0]), image_files[0], output_folder)
-                print(json.dumps(json, indent=4))
+                jsons = process_first_image(os.path.join(input_folder, image_files[0]), image_files[0], output_folder)
+                print(json.dumps(jsons, indent=4))
             else:
                 image_files = image_files[1:]  # Skip the first file
 
                 for image_file in image_files:
                     # print(f"Processing next image: {image_file}")
-                    process_next_image(os.path.join(input_folder, image_file), image_file, output_folder)
+                    jsons = process_next_image(os.path.join(input_folder, image_file), image_file, output_folder)
+                    print(json.dumps(jsons, indent=4))
 
 
     except grpc.RpcError as e:

@@ -33,7 +33,7 @@ def stitch_images(img1, img2):
     # kp2_full, des2 = sift.detectAndCompute(gray2, None)
 
     resize1 = cv2.resize(gray1, (0, 0), fx=scale_factor, fy=scale_factor)
-    resize2 = cv2.resize(gray2, (0, 0), fx=scale_factor, fy=scale_factor)
+    resize2 = cv2.resize(gray2, (0, 0), fx=scale_factor, fy=scale_factor) # see how this work. what am i actually doing here, and how do a choose a min amound of matches.
     kp1, des1 = sift.detectAndCompute(resize1, None)
     kp2, des2 = sift.detectAndCompute(resize2, None)
     for kp in kp1:
@@ -50,7 +50,7 @@ def stitch_images(img1, img2):
     # Extract locations of matched keypoints & Compute the affine transformation matrix (translation only)
     src_pts = np.float32([kp1_full[m.queryIdx].pt for m in matches]).reshape(-1, 1, 2)
     dst_pts = np.float32([kp2_full[m.trainIdx].pt for m in matches]).reshape(-1, 1, 2)
-    M, _ = cv2.estimateAffinePartial2D(src_pts, dst_pts) #RANSAC is default method
+    M, _ = cv2.estimateAffinePartial2D(src_pts, dst_pts) #RANSAC is default method. try estimate affine and homography # params
 
     h, w = img1.shape[:2]
     # Top-left corner (0,0)
