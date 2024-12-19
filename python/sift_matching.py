@@ -21,6 +21,7 @@ from RoiIdentEllPoly import Normalize_Scale
 
 G_CLIENT_ID = Rh.GenerateNewClientId()
 
+
 def stitch_images(img1, img2):
     gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY)
     gray2 = cv2.cvtColor(img2, cv2.COLOR_BGR2GRAY)
@@ -82,6 +83,45 @@ def load_features(feature_file):
     image_path = data['image_path'].item()
     return image_path, cropped_path, roi
 
+def fibics_to_CV(image, item, flag):
+    if 'Rectangle' not in item:
+        # If not a rectangle, ignore and continue
+        return None, None
+
+    rect = item['Rectangle']
+    offset_x = rect['Offset']['X']['Value']
+    offset_y = rect['Offset']['Y']['Value']
+    width_val = rect['Width']['Value']
+    height_val = rect['Height']['Value']
+    rotation_deg = rect['Rotation']['Value']
+
+    s = np.shape(image)
+    img_center_x = s[0] / 2
+    img_center_y = s[1] / 2
+
+    offset_x = (offset_x + 0.5) * s[0]
+    offset_y = (offset_y + 0.5) * s[1]
+    width_val = width_val * s[0]
+    height_val = height_val * s[1]
+
+    half_w = width_val / 2.0
+    half_h = height_val / 2.0
+
+    # Determine top-left and bottom-right coordinates
+    top_left = (offset_x - half_w, offset_y - half_h)
+    bottom_right = (offset_x + half_w, offset_y + half_h)
+
+    if flag:
+        top_left = (top_left[0], int(s[1] - top_left[1]))
+        bottom_right = (bottom_right[0], int(s[1] - bottom_right[1]))
+    else:
+        top_left = (top_left[0], int(top_left[1]))
+        bottom_right = (bottom_right[0], int(bottom_right[1]))
+    
+    draw_fitted_img(image, top_left, bottom_right, True)
+
+    return top_left, bottom_right
+
 
 def draw_fitted_img(img, tl, br, op):
     # Helper to show imgs throughout process and testing.
@@ -112,9 +152,9 @@ def convert_rect_to_fibics(image, tl, br):
     center = (center[0] - s[0] / 2, center[1] - s[1] / 2)
     center = (center[0] * scaling_factors[0], center[1] * scaling_factors[1])
 
-    h = (br[0] - tl[0])
+    h = (br[1] - tl[1])
     h = h * scaling_factors[0]
-    w = (br[1] - tl[1])
+    w = (br[0] - tl[0])
     w = w * scaling_factors[1]
 
     jsons.append({
@@ -128,6 +168,8 @@ def convert_rect_to_fibics(image, tl, br):
                     "Rotation": {"Value": 0, "Unit": "deg"}
                 }
             })
+    
+
     return jsons
 
 
@@ -146,37 +188,9 @@ def process_first_image(image_path, img_name, output_folder):
     # handles rectangle without rotation, only handles one. error chec that
     for item in tmp_json:
         # Check if the current dictionary has a 'Rectangle' key
-        if 'Rectangle' not in item:
-            # If not a rectangle, ignore and continue
+        top_left, bottom_right = fibics_to_CV(image, item, 1)
+        if top_left is None:
             continue
-
-        rect = item['Rectangle']
-        offset_x = rect['Offset']['X']['Value']
-        offset_y = rect['Offset']['Y']['Value']
-        width_val = rect['Width']['Value']
-        height_val = rect['Height']['Value']
-        rotation_deg = rect['Rotation']['Value']
-
-        s = np.shape(image)
-        img_center_x = s[0] / 2
-        img_center_y = s[1] / 2
-
-        offset_x = (offset_x + 0.5) * s[0]
-        offset_y = (offset_y + 0.5) * s[1]
-        width_val = width_val * s[0]
-        height_val = height_val * s[1]
-
-        half_w = width_val / 2.0
-        half_h = height_val / 2.0
-
-        # Determine top-left and bottom-right coordinates
-        top_left = (offset_x - half_w, offset_y - half_h)
-        bottom_right = (offset_x + half_w, offset_y + half_h)
-
-        top_left = (top_left[0], int(s[1] - top_left[1]))
-        bottom_right = (bottom_right[0], int(s[1] - bottom_right[1]))
-        
-        draw_fitted_img(image, top_left, bottom_right, True)
 
         # keypoints, descriptors = perform_sift_ROI(image, top_left, bottom_right)
         cropped_image = image[int(bottom_right[1]):int(top_left[1]), int(top_left[0]):int(bottom_right[0])]
@@ -222,6 +236,9 @@ def process_next_image(image_path, img_name, output_folder):
 
     jsons = convert_rect_to_fibics(image, top_left, bottom_right)
 
+    for item in jsons:
+        top_left, bottom_right = fibics_to_CV(image, item, 0)
+
     return jsons
 
 
@@ -235,6 +252,7 @@ def dir_size(path):
 
 
 def main():
+    #print("lol")
     if len(sys.argv) != 2:
         print("Usage: script.py <input1>") # added a testing flag
         sys.exit(1)
@@ -246,20 +264,26 @@ def main():
 
         with Rh.Open_gRPC_connection_to_DMS() as dms_channel:
             dms_stub = Rh.RhodiumDataModel_grpc.ModelManagementStub(dms_channel)
-
             # Display the acquisition image and allow user to select ROIs
+            
             buffer = Rh.GetAquisitionAsImageBuffer(acquisitionId=acqId, dms_stub=dms_stub, clientId=G_CLIENT_ID)
+            
             if buffer is None:
                 print(f'ERROR: Could not get image buffer for name="Pic" acquisitionId="{acqId}"') # changed
                 return []
-
             # Convert buffer to PIL Image
             imageSize = buffer.shape
             image = Image.frombuffer(mode='L', size=imageSize, data=buffer)
-            input_folder = "NBIF-precision-imaging\python\img_for_mic"
-            output_folder = "processed_images"
 
-            cv2.imwrite(os.path.join(input_folder, f"tif_{dir_size(output_folder) + 1}.tif"), image)
+            # cv2.imshow("Select ROI", image)
+            # cv2.waitKey(0)
+
+            input_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\img_for_mic"
+            output_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\processed_images"
+
+            imagei = np.array(image)
+
+            cv2.imwrite(os.path.join(input_folder, f"tif_{dir_size(output_folder) + 1}.tif"), imagei)
             os.makedirs(output_folder, exist_ok=True)
 
             image_files = sorted([f for f in os.listdir(input_folder) if f.lower().endswith(('tif'))])
@@ -279,6 +303,8 @@ def main():
                     # print(f"Processing next image: {image_file}")
                     jsons = process_next_image(os.path.join(input_folder, image_file), image_file, output_folder)
                     print(json.dumps(jsons, indent=4))
+
+            
 
 
     except grpc.RpcError as e:
