@@ -13,6 +13,7 @@ import os
 import json
 import cv2
 import sys
+from datetime import datetime
 from PIL import Image
 import numpy as np
 from RoiIdentEllPoly import displayAcquisition_ROI
@@ -20,7 +21,7 @@ from RoiIdentEllPoly import Normalize_Scale
 
 
 G_CLIENT_ID = Rh.GenerateNewClientId()
-
+metaData = []
 
 def stitch_images(img1, img2):
     gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY)
@@ -176,7 +177,7 @@ def convert_rect_to_fibics(image, tl, br):
     return jsons
 
 
-def process_first_image(image_path, img_name, output_folder):
+def process_first_image(image_path, img_name, output_folder, logger):
     """Process the first image with ROI selection."""
     image = cv2.imread(image_path)
     rois, scaling_factors, img = displayAcquisition_ROI("671a6ea12e87802ced00b7b1", None, None, "Overview", 1, image)
@@ -207,7 +208,7 @@ def process_first_image(image_path, img_name, output_folder):
     return tmp_json
 
 
-def process_next_image(image_path, img_name, output_folder):
+def process_next_image(image_path, img_name, output_folder, logger):
     """Process subsequent images using SIFT stitching."""
     npz_files = sorted([f for f in os.listdir(output_folder) if f.startswith('metadata_') and f.endswith('.npz')])
     if not npz_files:
@@ -227,16 +228,19 @@ def process_next_image(image_path, img_name, output_folder):
     top_left = (top_left[0], int(top_left[1]))
     bottom_right = (bottom_right[0], int(bottom_right[1]))
 
+    logger.log("Drawing Image with Matched Box.", level="INFO")
     draw_fitted_img(image, top_left, bottom_right, True)
 
     cropped_image = image[int(top_left[1]):int(bottom_right[1]), int(top_left[0]):int(bottom_right[0])]
 
+    logger.log("Drawing Cropped Image.")
     draw_fitted_img(cropped_image, None, None, False)
 
     cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
     cv2.imwrite(cropped_path, cropped_image)
     save_features(image_path, cropped_path, (top_left, bottom_right), os.path.join(output_folder, f"metadata_{img_name}"))
 
+    logger.log("Drawing Image with Matched Box Double Check after conversions.", level="INFO")
     jsons = convert_rect_to_fibics(image, top_left, bottom_right)
 
     for item in jsons:
@@ -252,6 +256,28 @@ def dir_size(path):
     
     # Check if the directory list is empty
     return len(os.listdir(path))
+
+
+class Logger:
+    def __init__(self, file_name="logfile.txt", log_dir="logs"):
+        os.makedirs(log_dir, exist_ok=True)
+        self.file_path = os.path.join(log_dir, file_name)
+        
+        with open(self.file_path, 'a') as f:
+            f.write(f"\n--- Logging started at {datetime.now()} ---\n")
+    
+    def log(self, message, level="INFO"):
+        """Write a log message with a timestamp."""
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        log_message = f"[{timestamp}] [{level}] {message}\n"
+        
+        with open(self.file_path, 'a') as f:
+            f.write(log_message)
+            
+    def clear(self):
+        """Clear the log file."""
+        with open(self.file_path, 'w') as f:
+            f.write(f"--- Log cleared at {datetime.now()} ---\n")
 
 
 def main():
@@ -283,11 +309,15 @@ def main():
 
             input_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\img_for_mic"
             output_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\processed_images"
+            log_output_file = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\logs"
 
             imagei = np.array(image)
 
             cv2.imwrite(os.path.join(input_folder, f"tif_{dir_size(output_folder) + 1}.tif"), imagei)
             os.makedirs(output_folder, exist_ok=True)
+            logger = Logger(file_name="meta.txt", log_dir= log_output_file)
+
+            logger.log("Program started.")
 
             image_files = sorted([f for f in os.listdir(input_folder) if f.lower().endswith(('tif'))])
 
@@ -297,15 +327,17 @@ def main():
 
             # print("Processing first image...")
             if dir_size(output_folder) == 0:
-                jsons = process_first_image(os.path.join(input_folder, image_files[0]), image_files[0], output_folder)
+                jsons = process_first_image(os.path.join(input_folder, image_files[0]), image_files[0], output_folder, logger)
                 print(json.dumps(jsons, indent=4))
             else:
                 image_files = image_files[1:]  # Skip the first file
 
                 for image_file in image_files:
                     # print(f"Processing next image: {image_file}")
-                    jsons = process_next_image(os.path.join(input_folder, image_file), image_file, output_folder)
+                    jsons = process_next_image(os.path.join(input_folder, image_file), image_file, output_folder, logger)
                     print(json.dumps(jsons, indent=4))
+
+            logger.log("Program ended.")
 
             
 
