@@ -13,6 +13,7 @@ import os
 import json
 import cv2
 import sys
+import time
 from datetime import datetime
 from PIL import Image
 import numpy as np
@@ -23,22 +24,113 @@ from RoiIdentEllPoly import Normalize_Scale
 G_CLIENT_ID = Rh.GenerateNewClientId()
 metaData = []
 
-def stitch_images(img1, img2):
+def detect_and_compute_sift(img1, img2):
+    """Detect keypoints and compute descriptors using SIFT."""
+    sift = cv2.SIFT_create()
+    kp1, des1 = sift.detectAndCompute(img1, None)
+    kp2, des2 = sift.detectAndCompute(img2, None)
+    return kp1, des1, kp2, des2
+
+def detect_and_compute_orb(img1, img2):
+    """Detect keypoints and compute descriptors using ORB."""
+    orb = cv2.ORB_create()
+    kp1, des1 = orb.detectAndCompute(img1, None)
+    kp2, des2 = orb.detectAndCompute(img2, None)
+    return kp1, des1, kp2, des2
+
+
+def detect_and_compute_fast_brief(img1, img2):
+    """
+    Detect keypoints using FAST, then compute descriptors using BRIEF.
+    Also requires xfeatures2d from opencv-contrib-python.
+    """
+    # FAST for keypoint detection
+    fast = cv2.FastFeatureDetector_create(threshold=30, nonmaxSuppression=True)
+    kp1 = fast.detect(img1, None)
+    kp2 = fast.detect(img2, None)
+
+    # BRIEF for descriptor extraction
+    brief = cv2.xfeatures2d.BriefDescriptorExtractor_create()
+    kp1, des1 = brief.compute(img1, kp1)
+    kp2, des2 = brief.compute(img2, kp2)
+    return kp1, des1, kp2, des2
+
+
+def detect_and_compute_fast_brisk(img1, img2):
+    """
+    Detect keypoints using FAST, then compute descriptors using BRISK.
+    BRISK is available in main OpenCV (no xfeatures2d needed).
+    """
+    fast = cv2.FastFeatureDetector_create(threshold=30, nonmaxSuppression=True)
+    kp1 = fast.detect(img1, None)
+    kp2 = fast.detect(img2, None)
+
+    # BRISK descriptor
+    brisk = cv2.BRISK_create()
+    kp1, des1 = brisk.compute(img1, kp1)
+    kp2, des2 = brisk.compute(img2, kp2)
+    return kp1, des1, kp2, des2
+
+
+def draw_keypoints(img, kp):
+    """
+    Draw keypoints on an image. 
+    cv2.DRAW_MATCHES_FLAGS_DEFAULT or others can be used.
+    """
+    out = cv2.drawKeypoints(img, kp, None, flags=cv2.DRAW_MATCHES_FLAGS_DEFAULT)
+    draw_fitted_img(out, None, None, False)
+
+def draw_matches(img1, kp1, img2, kp2, matches, max_matches=50):
+    """
+    Draw lines between matching keypoints in two images.
+    max_matches to limit displayed matches for clarity.
+    """
+    # If you want to visualize all matches, remove the slicing [:max_matches].
+    display_matches = matches[:max_matches]
+    matched_out = cv2.drawMatches(img1, kp1, img2, kp2, display_matches, None,
+                                  flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS)
+    draw_fitted_img(matched_out, None, None, False)
+
+
+def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY)
     gray2 = cv2.cvtColor(img2, cv2.COLOR_BGR2GRAY)
     
     # Use SIFT to detect and compute key points and descriptors
-    sift = cv2.SIFT_create()
-    scale_factor = 0.25
     kp1_full = []
     kp2_full = []
-    # kp1_full, des1 = sift.detectAndCompute(gray1, None)
-    # kp2_full, des2 = sift.detectAndCompute(gray2, None)
+    norm_type = cv2.NORM_L2
 
     resize1 = cv2.resize(gray1, (0, 0), fx=scale_factor, fy=scale_factor)
     resize2 = cv2.resize(gray2, (0, 0), fx=scale_factor, fy=scale_factor)
-    kp1, des1 = sift.detectAndCompute(resize1, None)
-    kp2, des2 = sift.detectAndCompute(resize2, None)
+
+    start = time.time()
+    if feature_detector == "SIFT":
+        kp1, des1, kp2, des2 = detect_and_compute_sift(resize1, resize2)
+    elif feature_detector == "ORB":
+        kp1, des1, kp2, des2 = detect_and_compute_orb(resize1, resize2)
+        # ORB descriptors are binary, so NORM_HAMMING is recommended
+        norm_type = cv2.NORM_HAMMING
+    elif feature_detector == "FAST_BRIEF":
+        kp1, des1, kp2, des2 = detect_and_compute_fast_brief(resize1, resize2)
+        # ditto
+        norm_type = cv2.NORM_HAMMING
+    elif feature_detector == "FAST_BRISK":
+        kp1, des1, kp2, des2 = detect_and_compute_fast_brisk(resize1, resize2)
+        # ditto
+        norm_type = cv2.NORM_HAMMING
+    end = time.time()
+    logger.log(f"Feature Detection took {end - start} seconds.", level="INFO")
+
+    if des1 is None or des2 is None:
+        if des1 is None and des2 is None:
+            logger.log("No descriptors found either image.", level="BUG")
+        elif des1 is None:
+            logger.log("No descriptors found first image.", level="BUG")
+        else:
+            logger.log("No descriptors found second image.", level="BUG")
+        return None, None
+
     for kp in kp1:
         kp1_full.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
     
@@ -53,7 +145,10 @@ def stitch_images(img1, img2):
     # Extract locations of matched keypoints & Compute the affine transformation matrix (translation only)
     src_pts = np.float32([kp1_full[m.queryIdx].pt for m in matches]).reshape(-1, 1, 2)
     dst_pts = np.float32([kp2_full[m.trainIdx].pt for m in matches]).reshape(-1, 1, 2)
-    M, _ = cv2.estimateAffinePartial2D(src_pts, dst_pts) #RANSAC is default method
+    M, inliers = cv2.estimateAffinePartial2D(src_pts, dst_pts) #RANSAC is default method
+    end = time.time()
+    logger.log(f"[{feature_detector}] Estimated affine matrix:\n{M}", level="INFO")
+    logger.log(f"Feature Detection, Matching and estimating Homography took {end - start} seconds.", level="INFO")
 
     h, w = img1.shape[:2]
     # Top-left corner (0,0)
@@ -68,6 +163,10 @@ def stitch_images(img1, img2):
     nbr_x = M[0,0]*w + M[0,1]*h + M[0,2]
     nbr_y = M[1,0]*w + M[1,1]*h + M[1,2]
     nbr = (nbr_x, nbr_y)
+
+    draw_keypoints(img1, kp1_full)
+    draw_keypoints(img2, kp2_full)
+    draw_matches(img1, kp1_full, img2, kp2_full, matches)
 
     return ntl, nbr
 
@@ -221,7 +320,11 @@ def process_next_image(image_path, img_name, output_folder, logger):
 
     old_cropped_image = cv2.imread(str(cropped_path))
     image = cv2.imread(str(image_path))
-    top_left, bottom_right = stitch_images(old_cropped_image, image)
+    top_left, bottom_right = stitch_images(old_cropped_image, image, 0.25, "SIFT", logger)
+
+    if top_left is None or bottom_right is None:
+        # error in stitching
+        return []
 
     s = np.shape(image)
     # no reflection done
@@ -315,7 +418,7 @@ def main():
 
             cv2.imwrite(os.path.join(input_folder, f"tif_{dir_size(output_folder) + 1}.tif"), imagei)
             os.makedirs(output_folder, exist_ok=True)
-            logger = Logger(file_name="meta.txt", log_dir= log_output_file)
+            logger = Logger(file_name="logs.txt", log_dir= log_output_file)
 
             logger.log("Program started.")
 
