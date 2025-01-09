@@ -111,12 +111,12 @@ def fibics_to_CV(image, item, flag):
     top_left = (offset_x - half_w, offset_y - half_h)
     bottom_right = (offset_x + half_w, offset_y + half_h)
 
-    if flag:
-        top_left = (top_left[0], int(s[1] - top_left[1]))
-        bottom_right = (bottom_right[0], int(s[1] - bottom_right[1]))
-    else:
-        top_left = (top_left[0], int(top_left[1]))
-        bottom_right = (bottom_right[0], int(bottom_right[1]))
+    # if flag:
+    top_left = (top_left[0], int(s[1] - top_left[1]))
+    bottom_right = (bottom_right[0], int(s[1] - bottom_right[1]))
+    # else:
+    # top_left = (top_left[0], int(top_left[1]))
+    # bottom_right = (bottom_right[0], int(bottom_right[1]))
     
     draw_fitted_img(image, top_left, bottom_right, True)
 
@@ -147,6 +147,9 @@ def convert_rect_to_fibics(image, tl, br):
     def scale_to_original(x, y):
         sx, sy = scaling_factors
         return x * sx, y * sy
+    
+    tl = (tl[0], int(s[1] - tl[1]))
+    br = (br[0], int(s[1] - br[1]))
     
     center = np.mean([tl, br], axis=0)
     center = (center[0] - s[0] / 2, center[1] - s[1] / 2)
