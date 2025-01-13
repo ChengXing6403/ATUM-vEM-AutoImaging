@@ -236,10 +236,10 @@ def draw_fitted_img(img, tl, br, cropped_img_flag, second_shape_flag, tl2, br2):
         cv2.rectangle(rimg, ntl, nbr, (255, 0, 0), 2)
 
     if second_shape_flag:
-        ntl = (int(tl2[0] * (sp[0] / s[0])), int(tl2[1] * (sp[1] / s[1])))
-        nbr = (int(br2[0] * (sp[0] / s[0])), int(br2[1] * (sp[1] / s[1])))
+        ntl2 = (int(tl2[0] * (sp[0] / s[0])), int(tl2[1] * (sp[1] / s[1])))
+        nbr2 = (int(br2[0] * (sp[0] / s[0])), int(br2[1] * (sp[1] / s[1])))
 
-        cv2.rectangle(rimg, ntl, nbr, (0, 255, 0), 2)
+        cv2.rectangle(rimg, ntl2, nbr2, (0, 255, 0), 2)
 
     cv2.imshow("Select ROI", rimg)
     cv2.waitKey(0)
@@ -445,11 +445,13 @@ def main():
                 print(json.dumps(jsons, indent=4))
             else:
                 image_files = image_files[1:]  # Skip the first file
+                jsons = process_next_image(os.path.join(input_folder, image_files[-1]), image_files[-1], output_folder, logger)
+                print(json.dumps(jsons, indent=4))
 
-                for image_file in image_files:
-                    # print(f"Processing next image: {image_file}")
-                    jsons = process_next_image(os.path.join(input_folder, image_file), image_file, output_folder, logger)
-                    print(json.dumps(jsons, indent=4))
+                # for image_file in image_files:
+                #     # print(f"Processing next image: {image_file}")
+                #     jsons = process_next_image(os.path.join(input_folder, image_file), image_file, output_folder, logger)
+                #     print(json.dumps(jsons, indent=4))
 
             logger.log("Program ended.")
 
