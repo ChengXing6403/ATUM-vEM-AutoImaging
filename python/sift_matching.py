@@ -78,7 +78,7 @@ def draw_keypoints(img, kp):
     cv2.DRAW_MATCHES_FLAGS_DEFAULT or others can be used.
     """
     out = cv2.drawKeypoints(img, kp, None, flags=cv2.DRAW_MATCHES_FLAGS_DEFAULT)
-    draw_fitted_img(out, None, None, False)
+    draw_fitted_img(out, None, None, False, False, None, None)
 
 def draw_matches(img1, kp1, img2, kp2, matches, max_matches=50):
     """
@@ -89,7 +89,7 @@ def draw_matches(img1, kp1, img2, kp2, matches, max_matches=50):
     display_matches = matches[:max_matches]
     matched_out = cv2.drawMatches(img1, kp1, img2, kp2, display_matches, None,
                                   flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS)
-    draw_fitted_img(matched_out, None, None, False)
+    draw_fitted_img(matched_out, None, None, False, False, None, None)
 
 
 def stitch_images(img1, img2, scale_factor, feature_detector, logger):
@@ -218,22 +218,28 @@ def fibics_to_CV(image, item, flag):
     # top_left = (top_left[0], int(top_left[1]))
     # bottom_right = (bottom_right[0], int(bottom_right[1]))
     
-    draw_fitted_img(image, top_left, bottom_right, True)
+    draw_fitted_img(image, top_left, bottom_right, True, False, None, None)
 
     return top_left, bottom_right
 
 
-def draw_fitted_img(img, tl, br, op):
+def draw_fitted_img(img, tl, br, cropped_img_flag, second_shape_flag, tl2, br2):
     # Helper to show imgs throughout process and testing.
     s = np.shape(img)
     w = 920 # this is kinda messed up, squishes images sometimes.
     rimg = cv2.resize(img, (w, int(w * (s[1] / s[0]))))
     sp = np.shape(rimg)
-    if op:
+    if cropped_img_flag:
         ntl = (int(tl[0] * (sp[0] / s[0])), int(tl[1] * (sp[1] / s[1])))
         nbr = (int(br[0] * (sp[0] / s[0])), int(br[1] * (sp[1] / s[1])))
 
         cv2.rectangle(rimg, ntl, nbr, (255, 0, 0), 2)
+
+    if second_shape_flag:
+        ntl = (int(tl2[0] * (sp[0] / s[0])), int(tl2[1] * (sp[1] / s[1])))
+        nbr = (int(br2[0] * (sp[0] / s[0])), int(br2[1] * (sp[1] / s[1])))
+
+        cv2.rectangle(rimg, ntl, nbr, (0, 255, 0), 2)
 
     cv2.imshow("Select ROI", rimg)
     cv2.waitKey(0)
@@ -298,7 +304,7 @@ def process_first_image(image_path, img_name, output_folder, logger):
         # keypoints, descriptors = perform_sift_ROI(image, top_left, bottom_right)
         cropped_image = image[int(bottom_right[1]):int(top_left[1]), int(top_left[0]):int(bottom_right[0])]
 
-        draw_fitted_img(cropped_image, None, None, False)
+        draw_fitted_img(cropped_image, None, None, False, False, None, None)
 
         cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
         cv2.imwrite(cropped_path, cropped_image)
@@ -322,6 +328,8 @@ def process_next_image(image_path, img_name, output_folder, logger):
     image = cv2.imread(str(image_path))
     top_left, bottom_right = stitch_images(old_cropped_image, image, 0.25, "SIFT", logger)
 
+    top_left1, bottom_right1 = stitch_images(old_cropped_image, image, 0.25, "FAST_BRIEF", logger)
+
     if top_left is None or bottom_right is None:
         # error in stitching
         return []
@@ -331,13 +339,16 @@ def process_next_image(image_path, img_name, output_folder, logger):
     top_left = (top_left[0], int(top_left[1]))
     bottom_right = (bottom_right[0], int(bottom_right[1]))
 
+    top_left1 = (top_left1[0], int(top_left1[1]))
+    bottom_right1 = (bottom_right1[0], int(bottom_right1[1]))
+
     logger.log("Drawing Image with Matched Box.", level="INFO")
-    draw_fitted_img(image, top_left, bottom_right, True)
+    draw_fitted_img(image, top_left, bottom_right, True, True, top_left1, bottom_right1)
 
     cropped_image = image[int(top_left[1]):int(bottom_right[1]), int(top_left[0]):int(bottom_right[0])]
 
     logger.log("Drawing Cropped Image.")
-    draw_fitted_img(cropped_image, None, None, False)
+    draw_fitted_img(cropped_image, None, None, False, False, None, None)
 
     cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
     cv2.imwrite(cropped_path, cropped_image)
