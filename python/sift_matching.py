@@ -24,9 +24,9 @@ from RoiIdentEllPoly import Normalize_Scale
 G_CLIENT_ID = Rh.GenerateNewClientId()
 metaData = []
 
-def detect_and_compute_sift(img1, img2):
+def detect_and_compute_sift(img1, img2, edgeThreshold = 10):
     """Detect keypoints and compute descriptors using SIFT."""
-    sift = cv2.SIFT_create()
+    sift = cv2.SIFT_create(edgeThreshold)
     kp1, des1 = sift.detectAndCompute(img1, None)
     kp2, des2 = sift.detectAndCompute(img2, None)
     return kp1, des1, kp2, des2
@@ -99,6 +99,8 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     # Use SIFT to detect and compute key points and descriptors
     kp1_full = []
     kp2_full = []
+    kp1_fullA = []
+    kp2_fullA = []
     norm_type = cv2.NORM_L2
 
     resize1 = cv2.resize(gray1, (0, 0), fx=scale_factor, fy=scale_factor)
@@ -107,6 +109,7 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     start = time.time()
     if feature_detector == "SIFT":
         kp1, des1, kp2, des2 = detect_and_compute_sift(resize1, resize2)
+        kp1A, des1A, kp2A, des2A = detect_and_compute_sift(resize1, resize2, 0)
     elif feature_detector == "ORB":
         kp1, des1, kp2, des2 = detect_and_compute_orb(resize1, resize2)
         # ORB descriptors are binary, so NORM_HAMMING is recommended
@@ -136,6 +139,38 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     
     for kp in kp2:
         kp2_full.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
+
+    if feature_detector == "SIFT":
+        for kp in kp1A:
+            kp1_fullA.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
+        
+        for kp in kp2A:
+            kp2_fullA.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
+        
+        bf = cv2.BFMatcher(cv2.NORM_L2, crossCheck=True)
+        matchesA = bf.match(des1A, des2A)
+        matchesA = sorted(matches, key=lambda x: x.distance)
+
+        src_ptsA = np.float32([kp1_fullA[m.queryIdx].pt for m in matchesA]).reshape(-1, 1, 2)
+        dst_ptsA = np.float32([kp2_fullA[m.trainIdx].pt for m in matchesA]).reshape(-1, 1, 2)
+
+        ransac_test_start = time.time()
+        MA, inliersA = cv2.estimateAffinePartial2D(src_ptsA, dst_ptsA) #RANSAC is default method
+        ransac_test_end = time.time()
+
+        logger.log(f"[{ransac_test_end - ransac_test_start}] time taken to estimate affine matrix for edge too:\n{MA}", level="INFO")
+
+        ransac_test_start = time.time()
+        num_iterations = 10000
+        MA, inliersA = cv2.estimateAffinePartial2D(src_ptsA, dst_ptsA, MaxIters = num_iterations) #RANSAC is default method
+        ransac_test_end = time.time()
+
+        logger.log(f"[{ransac_test_end - ransac_test_start}] time taken to estimate affine matrix for edge too:\n{MA} \n We did {num_iterations}", level="INFO")
+
+        draw_keypoints(img1, kp1_fullA)
+        draw_keypoints(img2, kp2_fullA)
+        draw_matches(img1, kp1_fullA, img2, kp2_fullA, matchesA)
+
 
     # Find matches between descriptors
     bf = cv2.BFMatcher(cv2.NORM_L2, crossCheck=True)
@@ -233,13 +268,13 @@ def draw_fitted_img(img, tl, br, cropped_img_flag, second_shape_flag, tl2, br2):
         ntl = (int(tl[0] * (sp[0] / s[0])), int(tl[1] * (sp[1] / s[1])))
         nbr = (int(br[0] * (sp[0] / s[0])), int(br[1] * (sp[1] / s[1])))
 
-        cv2.rectangle(rimg, ntl, nbr, (255, 0, 0), 2)
+        cv2.rectangle(rimg, ntl, nbr, (255, 0, 0), 2) # blue
 
     if second_shape_flag:
         ntl2 = (int(tl2[0] * (sp[0] / s[0])), int(tl2[1] * (sp[1] / s[1])))
         nbr2 = (int(br2[0] * (sp[0] / s[0])), int(br2[1] * (sp[1] / s[1])))
 
-        cv2.rectangle(rimg, ntl2, nbr2, (0, 255, 0), 2)
+        cv2.rectangle(rimg, ntl2, nbr2, (0, 255, 0), 2) # green
 
     cv2.imshow("Select ROI", rimg)
     cv2.waitKey(0)
@@ -427,7 +462,7 @@ def main():
 
             imagei = np.array(image)
 
-            cv2.imwrite(os.path.join(input_folder, f"tif_{dir_size(output_folder) + 1}.tif"), imagei)
+            cv2.imwrite(os.path.join(input_folder, f"tif_{(dir_size(output_folder) // 2) + 1}.tif"), imagei)
             os.makedirs(output_folder, exist_ok=True)
             logger = Logger(file_name="logs.txt", log_dir= log_output_file)
 
