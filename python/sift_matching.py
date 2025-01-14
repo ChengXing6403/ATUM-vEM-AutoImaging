@@ -172,6 +172,10 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
         draw_matches(img1, "matches with edges", kp1_fullA, img2, kp2_fullA, matchesA)
         draw_matches(img1, "matches with edges. all matches", kp1_fullA, img2, kp2_fullA, matchesA, max_matches=len(matchesA))
 
+        logger.log(f"Features with edges [{len(kp1_fullA), len(kp2_fullA)}]", level="INFO")
+        logger.log(f"Matches with edges [{len(matchesA)}]", level="INFO")
+
+
 
     # Find matches between descriptors
     bf = cv2.BFMatcher(cv2.NORM_L2, crossCheck=True)
@@ -186,8 +190,8 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     logger.log(f"[{feature_detector}] Estimated affine matrix:\n{M}", level="INFO")
     logger.log(f"Feature Detection, Matching and estimating Homography took {end - start} seconds.", level="INFO")
 
-    logger.log(f"Features [{len(kp1_full), len(kp2_full)}], Features with edges [{len(kp1_fullA), len(kp2_fullA)}]", level="INFO")
-    logger.log(f"Matches [{len(matches)}], Matches with edges [{len(matchesA)}]", level="INFO")
+    logger.log(f"Features [{len(kp1_full), len(kp2_full)}]", level="INFO")
+    logger.log(f"Matches [{len(matches)}]", level="INFO")
 
     h, w = img1.shape[:2]
     # Top-left corner (0,0)
