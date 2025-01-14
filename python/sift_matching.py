@@ -149,7 +149,7 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
         
         bf = cv2.BFMatcher(cv2.NORM_L2, crossCheck=True)
         matchesA = bf.match(des1A, des2A)
-        matchesA = sorted(matches, key=lambda x: x.distance)
+        matchesA = sorted(matchesA, key=lambda x: x.distance)
 
         src_ptsA = np.float32([kp1_fullA[m.queryIdx].pt for m in matchesA]).reshape(-1, 1, 2)
         dst_ptsA = np.float32([kp2_fullA[m.trainIdx].pt for m in matchesA]).reshape(-1, 1, 2)
