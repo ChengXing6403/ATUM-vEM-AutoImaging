@@ -72,7 +72,7 @@ def detect_and_compute_fast_brisk(img1, img2):
     return kp1, des1, kp2, des2
 
 
-def draw_keypoints(img, kp, name):
+def draw_keypoints(img, name, kp):
     """
     Draw keypoints on an image. 
     cv2.DRAW_MATCHES_FLAGS_DEFAULT or others can be used.
