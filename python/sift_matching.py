@@ -72,15 +72,15 @@ def detect_and_compute_fast_brisk(img1, img2):
     return kp1, des1, kp2, des2
 
 
-def draw_keypoints(img, kp):
+def draw_keypoints(img, kp, name):
     """
     Draw keypoints on an image. 
     cv2.DRAW_MATCHES_FLAGS_DEFAULT or others can be used.
     """
     out = cv2.drawKeypoints(img, kp, None, flags=cv2.DRAW_MATCHES_FLAGS_DEFAULT)
-    draw_fitted_img(out, None, None, False, False, None, None)
+    draw_fitted_img(out, name, None, None, False, False, None, None)
 
-def draw_matches(img1, kp1, img2, kp2, matches, max_matches=50):
+def draw_matches(img1, name, kp1, img2, kp2, matches, max_matches=50):
     """
     Draw lines between matching keypoints in two images.
     max_matches to limit displayed matches for clarity.
@@ -89,7 +89,7 @@ def draw_matches(img1, kp1, img2, kp2, matches, max_matches=50):
     display_matches = matches[:max_matches]
     matched_out = cv2.drawMatches(img1, kp1, img2, kp2, display_matches, None,
                                   flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS)
-    draw_fitted_img(matched_out, None, None, False, False, None, None)
+    draw_fitted_img(matched_out, name, None, None, False, False, None, None)
 
 
 def stitch_images(img1, img2, scale_factor, feature_detector, logger):
@@ -167,9 +167,10 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
 
         logger.log(f"[{ransac_test_end - ransac_test_start}] time taken to estimate affine matrix for edge too:\n{MA} \n We did {num_iterations}", level="INFO")
 
-        draw_keypoints(img1, kp1_fullA)
-        draw_keypoints(img2, kp2_fullA)
-        draw_matches(img1, kp1_fullA, img2, kp2_fullA, matchesA)
+        draw_keypoints(img1, "with edges", kp1_fullA)
+        draw_keypoints(img2, "with edges", kp2_fullA)
+        draw_matches(img1, "matches with edges", kp1_fullA, img2, kp2_fullA, matchesA)
+        draw_matches(img1, "matches with edges. all matches", kp1_fullA, img2, kp2_fullA, matchesA, max_matches=len(matchesA))
 
 
     # Find matches between descriptors
@@ -185,6 +186,9 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     logger.log(f"[{feature_detector}] Estimated affine matrix:\n{M}", level="INFO")
     logger.log(f"Feature Detection, Matching and estimating Homography took {end - start} seconds.", level="INFO")
 
+    logger.log(f"Features [{len(kp1_full), len(kp2_full)}], Features with edges [{len(kp1_fullA), len(kp2_fullA)}]", level="INFO")
+    logger.log(f"Matches [{len(matches)}], Matches with edges [{len(matchesA)}]", level="INFO")
+
     h, w = img1.shape[:2]
     # Top-left corner (0,0)
     # Bottom-right corner (w,h)
@@ -199,9 +203,9 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     nbr_y = M[1,0]*w + M[1,1]*h + M[1,2]
     nbr = (nbr_x, nbr_y)
 
-    draw_keypoints(img1, kp1_full)
-    draw_keypoints(img2, kp2_full)
-    draw_matches(img1, kp1_full, img2, kp2_full, matches)
+    draw_keypoints(img1, "without edges", kp1_full)
+    draw_keypoints(img2, "without edges", kp2_full)
+    draw_matches(img1, "without edges", kp1_full, img2, kp2_full, matches)
 
     return ntl, nbr
 
@@ -253,12 +257,12 @@ def fibics_to_CV(image, item, flag):
     # top_left = (top_left[0], int(top_left[1]))
     # bottom_right = (bottom_right[0], int(bottom_right[1]))
     
-    draw_fitted_img(image, top_left, bottom_right, True, False, None, None)
+    draw_fitted_img(image, "BB converted from JSON", top_left, bottom_right, True, False, None, None)
 
     return top_left, bottom_right
 
 
-def draw_fitted_img(img, tl, br, cropped_img_flag, second_shape_flag, tl2, br2):
+def draw_fitted_img(img, name, tl, br, cropped_img_flag, second_shape_flag, tl2, br2):
     # Helper to show imgs throughout process and testing.
     s = np.shape(img)
     w = 920 # this is kinda messed up, squishes images sometimes.
@@ -276,7 +280,7 @@ def draw_fitted_img(img, tl, br, cropped_img_flag, second_shape_flag, tl2, br2):
 
         cv2.rectangle(rimg, ntl2, nbr2, (0, 255, 0), 2) # green
 
-    cv2.imshow("Select ROI", rimg)
+    cv2.imshow(name, rimg)
     cv2.waitKey(0)
 
 
@@ -339,7 +343,7 @@ def process_first_image(image_path, img_name, output_folder, logger):
         # keypoints, descriptors = perform_sift_ROI(image, top_left, bottom_right)
         cropped_image = image[int(bottom_right[1]):int(top_left[1]), int(top_left[0]):int(bottom_right[0])]
 
-        draw_fitted_img(cropped_image, None, None, False, False, None, None)
+        draw_fitted_img(cropped_image, "Cropped Image", None, None, False, False, None, None)
 
         cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
         cv2.imwrite(cropped_path, cropped_image)
@@ -378,12 +382,12 @@ def process_next_image(image_path, img_name, output_folder, logger):
     bottom_right1 = (bottom_right1[0], int(bottom_right1[1]))
 
     logger.log("Drawing Image with Matched Box.", level="INFO")
-    draw_fitted_img(image, top_left, bottom_right, True, True, top_left1, bottom_right1)
+    draw_fitted_img(image, "Estimated BB", top_left, bottom_right, True, True, top_left1, bottom_right1)
 
     cropped_image = image[int(top_left[1]):int(bottom_right[1]), int(top_left[0]):int(bottom_right[0])]
 
     logger.log("Drawing Cropped Image.")
-    draw_fitted_img(cropped_image, None, None, False, False, None, None)
+    draw_fitted_img(cropped_image, "Cropped Image", None, None, False, False, None, None)
 
     cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
     cv2.imwrite(cropped_path, cropped_image)
