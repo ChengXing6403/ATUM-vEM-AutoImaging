@@ -162,7 +162,7 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
 
         ransac_test_start = time.time()
         num_iterations = 10000
-        MA, inliersA = cv2.estimateAffinePartial2D(src_ptsA, dst_ptsA, MaxIters = num_iterations) #RANSAC is default method
+        MA, inliersA = cv2.estimateAffinePartial2D(src_ptsA, dst_ptsA, maxIters = num_iterations) #RANSAC is default method
         ransac_test_end = time.time()
 
         logger.log(f"[{ransac_test_end - ransac_test_start}] time taken to estimate affine matrix for edge too:\n{MA} \n We did {num_iterations}", level="INFO")
