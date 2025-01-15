@@ -24,6 +24,9 @@ from RoiIdentEllPoly import Normalize_Scale
 G_CLIENT_ID = Rh.GenerateNewClientId()
 metaData = []
 
+EDGETHRESHOLD = 1000
+BUFFERBYPIXEL = 50
+
 def detect_and_compute_sift(img1, img2, edgeThreshold = 10):
     """Detect keypoints and compute descriptors using SIFT."""
     sift = cv2.SIFT_create(edgeThreshold)
@@ -95,6 +98,7 @@ def draw_matches(img1, name, kp1, img2, kp2, matches, max_matches=50):
 def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY)
     gray2 = cv2.cvtColor(img2, cv2.COLOR_BGR2GRAY)
+    good_match = True
     
     # Use SIFT to detect and compute key points and descriptors
     kp1_full = []
@@ -108,8 +112,7 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
 
     start = time.time()
     if feature_detector == "SIFT":
-        kp1, des1, kp2, des2 = detect_and_compute_sift(resize1, resize2)
-        kp1A, des1A, kp2A, des2A = detect_and_compute_sift(resize1, resize2, 0)
+        kp1, des1, kp2, des2 = detect_and_compute_sift(resize1, resize2, edgeThreshold = EDGETHRESHOLD)
     elif feature_detector == "ORB":
         kp1, des1, kp2, des2 = detect_and_compute_orb(resize1, resize2)
         # ORB descriptors are binary, so NORM_HAMMING is recommended
@@ -190,7 +193,7 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     logger.log(f"[{feature_detector}] Estimated affine matrix:\n{M}", level="INFO")
     logger.log(f"Feature Detection, Matching and estimating Homography took {endend - end} seconds.", level="INFO")
 
-    logger.log(f"Features [{len(kp1_full), len(kp2_full)}]", level="INFO")
+    logger.log(f"Features [{len(kp1_full)}][{len(kp2_full)}]", level="INFO")
     logger.log(f"Matches [{len(matches)}]", level="INFO")
 
     h, w = img1.shape[:2]
@@ -211,7 +214,7 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     draw_keypoints(img2, f"{feature_detector}", kp2_full)
     draw_matches(img1, f"{feature_detector}", kp1_full, img2, kp2_full, matches)
 
-    return ntl, nbr
+    return ntl, nbr, good_match
 
 
 def save_features(image_path, cropped_path, roi, feature_file):
@@ -239,27 +242,19 @@ def fibics_to_CV(image, item, flag):
     rotation_deg = rect['Rotation']['Value']
 
     s = np.shape(image)
-    img_center_x = s[0] / 2
-    img_center_y = s[1] / 2
 
     offset_x = (offset_x + 0.5) * s[0]
     offset_y = (offset_y + 0.5) * s[1]
     width_val = width_val * s[0]
     height_val = height_val * s[1]
-
     half_w = width_val / 2.0
     half_h = height_val / 2.0
 
     # Determine top-left and bottom-right coordinates
     top_left = (offset_x - half_w, offset_y - half_h)
     bottom_right = (offset_x + half_w, offset_y + half_h)
-
-    # if flag:
     top_left = (top_left[0], int(s[1] - top_left[1]))
     bottom_right = (bottom_right[0], int(s[1] - bottom_right[1]))
-    # else:
-    # top_left = (top_left[0], int(top_left[1]))
-    # bottom_right = (bottom_right[0], int(bottom_right[1]))
     
     draw_fitted_img(image, "BB converted from JSON", top_left, bottom_right, True, False, None, None)
 
@@ -292,10 +287,6 @@ def convert_rect_to_fibics(image, tl, br):
     jsons = []
     s = np.shape(image)
     scaling_factors = (1/s[0], 1/s[1])
-
-    def scale_to_original(x, y):
-        sx, sy = scaling_factors
-        return x * sx, y * sy
     
     tl = (tl[0], int(s[1] - tl[1]))
     br = (br[0], int(s[1] - br[1]))
@@ -321,7 +312,6 @@ def convert_rect_to_fibics(image, tl, br):
                 }
             })
     
-
     return jsons
 
 
@@ -369,9 +359,9 @@ def process_next_image(image_path, img_name, output_folder, logger):
 
     old_cropped_image = cv2.imread(str(cropped_path))
     image = cv2.imread(str(image_path))
-    top_left, bottom_right = stitch_images(old_cropped_image, image, 0.25, "SIFT", logger)
+    top_left, bottom_right, good_match_SIFT = stitch_images(old_cropped_image, image, 0.75, "SIFT", logger)
 
-    top_left1, bottom_right1 = stitch_images(old_cropped_image, image, 0.25, "FAST_BRIEF", logger)
+    top_left1, bottom_right1, good_match_FB = stitch_images(old_cropped_image, image, 0.25, "FAST_BRIEF", logger)
 
     if top_left is None or bottom_right is None:
         # error in stitching
@@ -382,8 +372,28 @@ def process_next_image(image_path, img_name, output_folder, logger):
     top_left = (top_left[0], int(top_left[1]))
     bottom_right = (bottom_right[0], int(bottom_right[1]))
 
+    buffer = BUFFERBYPIXEL # move so it only affects the image taken
+    if top_left[0] - buffer > 0:
+        top_left = (top_left[0] - buffer, top_left[1])
+    if top_left[1] - buffer > 0:
+        top_left = (top_left[0], top_left[1] - buffer)
+    if bottom_right[0] + buffer < s[0]:
+        bottom_right = (bottom_right[0] + buffer, bottom_right[1])
+    if bottom_right[1] + buffer < s[1]:
+        bottom_right = (bottom_right[0], bottom_right[1] + buffer)
+
     top_left1 = (top_left1[0], int(top_left1[1]))
     bottom_right1 = (bottom_right1[0], int(bottom_right1[1]))
+    
+    buffer = BUFFERBYPIXEL
+    if top_left1[0] - buffer > 0:
+        top_left1 = (top_left1[0] - buffer, top_left1[1])
+    if top_left1[1] - buffer > 0:
+        top_left1 = (top_left1[0], top_left1[1] - buffer)
+    if bottom_right1[0] + buffer < s[0]:
+        bottom_right1 = (bottom_right1[0] + buffer, bottom_right1[1])
+    if bottom_right1[1] + buffer < s[1]:
+        bottom_right1 = (bottom_right1[0], bottom_right1[1] + buffer)
 
     logger.log("Drawing Image with Matched Box.", level="INFO")
     draw_fitted_img(image, "Estimated BB", top_left, bottom_right, True, True, top_left1, bottom_right1)
