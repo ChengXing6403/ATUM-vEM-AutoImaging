@@ -99,8 +99,8 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     # Use SIFT to detect and compute key points and descriptors
     kp1_full = []
     kp2_full = []
-    kp1_fullA = []
-    kp2_fullA = []
+    # kp1_fullA = []
+    # kp2_fullA = []
     norm_type = cv2.NORM_L2
 
     resize1 = cv2.resize(gray1, (0, 0), fx=scale_factor, fy=scale_factor)
@@ -140,45 +140,45 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     for kp in kp2:
         kp2_full.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
 
-    if feature_detector == "SIFT":
-        for kp in kp1A:
-            kp1_fullA.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
+    # if feature_detector == "SIFT":
+    #     for kp in kp1A:
+    #         kp1_fullA.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
         
-        for kp in kp2A:
-            kp2_fullA.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
+    #     for kp in kp2A:
+    #         kp2_fullA.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
         
-        bf = cv2.BFMatcher(cv2.NORM_L2, crossCheck=True)
-        matchesA = bf.match(des1A, des2A)
-        matchesA = sorted(matchesA, key=lambda x: x.distance)
+    #     bf = cv2.BFMatcher(cv2.NORM_L2, crossCheck=True)
+    #     matchesA = bf.match(des1A, des2A)
+    #     matchesA = sorted(matchesA, key=lambda x: x.distance)
 
-        src_ptsA = np.float32([kp1_fullA[m.queryIdx].pt for m in matchesA]).reshape(-1, 1, 2)
-        dst_ptsA = np.float32([kp2_fullA[m.trainIdx].pt for m in matchesA]).reshape(-1, 1, 2)
+    #     src_ptsA = np.float32([kp1_fullA[m.queryIdx].pt for m in matchesA]).reshape(-1, 1, 2)
+    #     dst_ptsA = np.float32([kp2_fullA[m.trainIdx].pt for m in matchesA]).reshape(-1, 1, 2)
 
-        ransac_test_start = time.time()
-        MA, inliersA = cv2.estimateAffinePartial2D(src_ptsA, dst_ptsA) #RANSAC is default method
-        ransac_test_end = time.time()
+    #     ransac_test_start = time.time()
+    #     MA, inliersA = cv2.estimateAffinePartial2D(src_ptsA, dst_ptsA) #RANSAC is default method
+    #     ransac_test_end = time.time()
 
-        logger.log(f"[{ransac_test_end - ransac_test_start}] time taken to estimate affine matrix for edge too:\n{MA}", level="INFO")
+    #     logger.log(f"[{ransac_test_end - ransac_test_start}] time taken to estimate affine matrix for edge too:\n{MA}", level="INFO")
 
-        ransac_test_start = time.time()
-        num_iterations = 10000
-        MA, inliersA = cv2.estimateAffinePartial2D(src_ptsA, dst_ptsA, maxIters = num_iterations) #RANSAC is default method
-        ransac_test_end = time.time()
+    #     ransac_test_start = time.time()
+    #     num_iterations = 10000
+    #     MA, inliersA = cv2.estimateAffinePartial2D(src_ptsA, dst_ptsA, maxIters = num_iterations) #RANSAC is default method
+    #     ransac_test_end = time.time()
 
-        logger.log(f"[{ransac_test_end - ransac_test_start}] time taken to estimate affine matrix for edge too:\n{MA} \n We did {num_iterations}", level="INFO")
+    #     logger.log(f"[{ransac_test_end - ransac_test_start}] time taken to estimate affine matrix for edge too:\n{MA} \n We did {num_iterations}", level="INFO")
 
-        draw_keypoints(img1, "with edges", kp1_fullA)
-        draw_keypoints(img2, "with edges", kp2_fullA)
-        draw_matches(img1, "matches with edges", kp1_fullA, img2, kp2_fullA, matchesA)
-        draw_matches(img1, "matches with edges. all matches", kp1_fullA, img2, kp2_fullA, matchesA, max_matches=len(matchesA))
+    #     draw_keypoints(img1, "with edges", kp1_fullA)
+    #     draw_keypoints(img2, "with edges", kp2_fullA)
+    #     draw_matches(img1, "matches with edges", kp1_fullA, img2, kp2_fullA, matchesA)
+    #     draw_matches(img1, "matches with edges. all matches", kp1_fullA, img2, kp2_fullA, matchesA, max_matches=len(matchesA))
 
-        logger.log(f"Features with edges [{len(kp1_fullA), len(kp2_fullA)}]", level="INFO")
-        logger.log(f"Matches with edges [{len(matchesA)}]", level="INFO")
+    #     logger.log(f"Features with edges [{len(kp1_fullA), len(kp2_fullA)}]", level="INFO")
+    #     logger.log(f"Matches with edges [{len(matchesA)}]", level="INFO")
 
 
 
     # Find matches between descriptors
-    bf = cv2.BFMatcher(cv2.NORM_L2, crossCheck=True)
+    bf = cv2.BFMatcher(norm_type, crossCheck=True)
     matches = bf.match(des1, des2)
     matches = sorted(matches, key=lambda x: x.distance)
 
@@ -186,9 +186,9 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     src_pts = np.float32([kp1_full[m.queryIdx].pt for m in matches]).reshape(-1, 1, 2)
     dst_pts = np.float32([kp2_full[m.trainIdx].pt for m in matches]).reshape(-1, 1, 2)
     M, inliers = cv2.estimateAffinePartial2D(src_pts, dst_pts) #RANSAC is default method
-    end = time.time()
+    endend = time.time()
     logger.log(f"[{feature_detector}] Estimated affine matrix:\n{M}", level="INFO")
-    logger.log(f"Feature Detection, Matching and estimating Homography took {end - start} seconds.", level="INFO")
+    logger.log(f"Feature Detection, Matching and estimating Homography took {endend - end} seconds.", level="INFO")
 
     logger.log(f"Features [{len(kp1_full), len(kp2_full)}]", level="INFO")
     logger.log(f"Matches [{len(matches)}]", level="INFO")
@@ -207,9 +207,9 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     nbr_y = M[1,0]*w + M[1,1]*h + M[1,2]
     nbr = (nbr_x, nbr_y)
 
-    draw_keypoints(img1, "without edges", kp1_full)
-    draw_keypoints(img2, "without edges", kp2_full)
-    draw_matches(img1, "without edges", kp1_full, img2, kp2_full, matches)
+    draw_keypoints(img1, f"{feature_detector}", kp1_full)
+    draw_keypoints(img2, f"{feature_detector}", kp2_full)
+    draw_matches(img1, f"{feature_detector}", kp1_full, img2, kp2_full, matches)
 
     return ntl, nbr
 
