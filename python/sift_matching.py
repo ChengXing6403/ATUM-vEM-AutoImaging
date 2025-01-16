@@ -181,7 +181,7 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
 
     s = img2.shape
     ptl, pbr = prev_roi
-    pheight = ptl[1] - pbr[1]
+    pheight = pbr[1] - ptl[1]
     pwidth = pbr[0] - ptl[0]
     
     if abs(ptl[0] - ntl_x) > s[0] * BUFFER4TRANSPERCENTAGE:
