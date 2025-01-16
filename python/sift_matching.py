@@ -181,7 +181,7 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
 
     s = img2.shape
     ptl, pbr = prev_roi
-    pheight = pbr[1] - ptl[1]
+    pheight = ptl[1] - pbr[1]
     pwidth = pbr[0] - ptl[0]
     
     if abs(ptl[0] - ntl_x) > s[0] * BUFFER4TRANSPERCENTAGE:
@@ -363,6 +363,11 @@ def process_next_image(image_path, img_name, output_folder, logger):
     top_left = (top_left[0], int(top_left[1]))
     bottom_right = (bottom_right[0], int(bottom_right[1]))
 
+    top_left1 = (top_left1[0], int(top_left1[1]))
+    bottom_right1 = (bottom_right1[0], int(bottom_right1[1]))
+
+    draw_fitted_img(image, "Estimated BB", top_left, bottom_right, True, True, top_left1, bottom_right1)
+
     buffer = BUFFERBYPIXEL # move so it only affects the image taken
     if top_left[0] - buffer > 0:
         top_left = (top_left[0] - buffer, top_left[1])
@@ -372,9 +377,6 @@ def process_next_image(image_path, img_name, output_folder, logger):
         bottom_right = (bottom_right[0] + buffer, bottom_right[1])
     if bottom_right[1] + buffer < s[1]:
         bottom_right = (bottom_right[0], bottom_right[1] + buffer)
-
-    top_left1 = (top_left1[0], int(top_left1[1]))
-    bottom_right1 = (bottom_right1[0], int(bottom_right1[1]))
     
     if top_left1[0] - buffer > 0:
         top_left1 = (top_left1[0] - buffer, top_left1[1])
