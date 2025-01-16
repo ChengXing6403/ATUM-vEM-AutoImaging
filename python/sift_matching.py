@@ -26,6 +26,8 @@ metaData = []
 
 EDGETHRESHOLD = 1000
 BUFFERBYPIXEL = 50
+BUFFER4WIDTHHEIGTPERCENTAGE = 0.2
+BUFFER4TRANSPERCENTAGE = 0.1
 
 def detect_and_compute_sift(img1, img2, edgeThreshold = 10):
     """Detect keypoints and compute descriptors using SIFT."""
@@ -95,7 +97,10 @@ def draw_matches(img1, name, kp1, img2, kp2, matches, max_matches=50):
     draw_fitted_img(matched_out, name, None, None, False, False, None, None)
 
 
-def stitch_images(img1, img2, scale_factor, feature_detector, logger):
+def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
+    """
+    Stitches two images, img1 is the template, i.e. its already cropped
+    """
     gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY)
     gray2 = cv2.cvtColor(img2, cv2.COLOR_BGR2GRAY)
     good_match = True
@@ -103,8 +108,6 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     # Use SIFT to detect and compute key points and descriptors
     kp1_full = []
     kp2_full = []
-    # kp1_fullA = []
-    # kp2_fullA = []
     norm_type = cv2.NORM_L2
 
     resize1 = cv2.resize(gray1, (0, 0), fx=scale_factor, fy=scale_factor)
@@ -143,43 +146,6 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     for kp in kp2:
         kp2_full.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
 
-    # if feature_detector == "SIFT":
-    #     for kp in kp1A:
-    #         kp1_fullA.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
-        
-    #     for kp in kp2A:
-    #         kp2_fullA.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
-        
-    #     bf = cv2.BFMatcher(cv2.NORM_L2, crossCheck=True)
-    #     matchesA = bf.match(des1A, des2A)
-    #     matchesA = sorted(matchesA, key=lambda x: x.distance)
-
-    #     src_ptsA = np.float32([kp1_fullA[m.queryIdx].pt for m in matchesA]).reshape(-1, 1, 2)
-    #     dst_ptsA = np.float32([kp2_fullA[m.trainIdx].pt for m in matchesA]).reshape(-1, 1, 2)
-
-    #     ransac_test_start = time.time()
-    #     MA, inliersA = cv2.estimateAffinePartial2D(src_ptsA, dst_ptsA) #RANSAC is default method
-    #     ransac_test_end = time.time()
-
-    #     logger.log(f"[{ransac_test_end - ransac_test_start}] time taken to estimate affine matrix for edge too:\n{MA}", level="INFO")
-
-    #     ransac_test_start = time.time()
-    #     num_iterations = 10000
-    #     MA, inliersA = cv2.estimateAffinePartial2D(src_ptsA, dst_ptsA, maxIters = num_iterations) #RANSAC is default method
-    #     ransac_test_end = time.time()
-
-    #     logger.log(f"[{ransac_test_end - ransac_test_start}] time taken to estimate affine matrix for edge too:\n{MA} \n We did {num_iterations}", level="INFO")
-
-    #     draw_keypoints(img1, "with edges", kp1_fullA)
-    #     draw_keypoints(img2, "with edges", kp2_fullA)
-    #     draw_matches(img1, "matches with edges", kp1_fullA, img2, kp2_fullA, matchesA)
-    #     draw_matches(img1, "matches with edges. all matches", kp1_fullA, img2, kp2_fullA, matchesA, max_matches=len(matchesA))
-
-    #     logger.log(f"Features with edges [{len(kp1_fullA), len(kp2_fullA)}]", level="INFO")
-    #     logger.log(f"Matches with edges [{len(matchesA)}]", level="INFO")
-
-
-
     # Find matches between descriptors
     bf = cv2.BFMatcher(norm_type, crossCheck=True)
     matches = bf.match(des1, des2)
@@ -196,9 +162,9 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     logger.log(f"Features [{len(kp1_full)}][{len(kp2_full)}]", level="INFO")
     logger.log(f"Matches [{len(matches)}]", level="INFO")
 
-    h, w = img1.shape[:2]
     # Top-left corner (0,0)
     # Bottom-right corner (w,h)
+    h, w = img1.shape[:2]
 
     # Transform top-left
     ntl_x = M[0,0]*0 + M[0,1]*0 + M[0,2]
@@ -210,10 +176,34 @@ def stitch_images(img1, img2, scale_factor, feature_detector, logger):
     nbr_y = M[1,0]*w + M[1,1]*h + M[1,2]
     nbr = (nbr_x, nbr_y)
 
+    nheight = nbr_y - ntl_y
+    nwidth = nbr_x - ntl_x
+
+    s = img2.shape
+    ptl, pbr = prev_roi
+    pheight = pbr[1] - ptl[1]
+    pwidth = pbr[0] - ptl[0]
+    
+    if abs(ptl[0] - ntl_x) > s[0] * BUFFER4TRANSPERCENTAGE:
+        good_match = False
+    if abs(ptl[1] - ntl_y) > s[1] * BUFFER4TRANSPERCENTAGE:
+        good_match = False
+
+    if abs(nwidth - pwidth) > s[0] * BUFFER4WIDTHHEIGTPERCENTAGE:
+        good_match = False
+    if abs(nheight - pheight) > s[1] * BUFFER4WIDTHHEIGTPERCENTAGE:
+        good_match = False
+
     draw_keypoints(img1, f"{feature_detector}", kp1_full)
     draw_keypoints(img2, f"{feature_detector}", kp2_full)
     draw_matches(img1, f"{feature_detector}", kp1_full, img2, kp2_full, matches)
 
+    logger.log(f"Image dimensions [{s[0]}] & [{s[1]}]", level="INFO")
+    logger.log(f"Previous width and height [{pwidth}] & [{pheight}]", level="INFO")
+    logger.log(f"New width and height [{nwidth}] & [{nheight}]", level="INFO")
+    logger.log(f"Is it a good match [{good_match}]", level="INFO")
+    logger.log(f"Translation diff x [{ptl[0] - ntl_x}]", level="INFO")
+    logger.log(f"Translation diff y [{ptl[1] - ntl_y}]", level="INFO")
     return ntl, nbr, good_match
 
 
@@ -227,7 +217,7 @@ def load_features(feature_file):
     roi = data['roi']
     cropped_path = data['cropped_path']
     image_path = data['image_path'].item()
-    return image_path, cropped_path, roi
+    return image_path, cropped_path, roi, 
 
 def fibics_to_CV(image, item, flag):
     if 'Rectangle' not in item:
@@ -359,9 +349,10 @@ def process_next_image(image_path, img_name, output_folder, logger):
 
     old_cropped_image = cv2.imread(str(cropped_path))
     image = cv2.imread(str(image_path))
-    top_left, bottom_right, good_match_SIFT = stitch_images(old_cropped_image, image, 0.75, "SIFT", logger)
+    
+    top_left, bottom_right, good_match_SIFT = stitch_images(old_cropped_image, image, prev_roi, 0.75, "SIFT", logger)
 
-    top_left1, bottom_right1, good_match_FB = stitch_images(old_cropped_image, image, 0.25, "FAST_BRIEF", logger)
+    top_left1, bottom_right1, good_match_FB = stitch_images(old_cropped_image, image, prev_roi, 0.25, "FAST_BRIEF", logger)
 
     if top_left is None or bottom_right is None:
         # error in stitching
@@ -385,7 +376,6 @@ def process_next_image(image_path, img_name, output_folder, logger):
     top_left1 = (top_left1[0], int(top_left1[1]))
     bottom_right1 = (bottom_right1[0], int(bottom_right1[1]))
     
-    buffer = BUFFERBYPIXEL
     if top_left1[0] - buffer > 0:
         top_left1 = (top_left1[0] - buffer, top_left1[1])
     if top_left1[1] - buffer > 0:
