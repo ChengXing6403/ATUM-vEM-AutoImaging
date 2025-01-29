@@ -3,7 +3,6 @@
 # -----------------------------------------------------------
 # Humza Iqbal
 # Started: December 10, 2024
-# Iteration 3 Start: January 27, 2025
 #############################################################
 
 from fix_imports import *
@@ -25,13 +24,37 @@ from RoiIdentEllPoly import Normalize_Scale
 G_CLIENT_ID = Rh.GenerateNewClientId()
 metaData = []
 
-# Will be moved to GUI when ready.
+# TODO: Will be moved to GUI when ready.
 EDGETHRESHOLD = 1000
 BUFFERBYPIXEL = 50
 BUFFER4WIDTHHEIGTPERCENTAGE = 0.2
 BUFFER4TRANSPERCENTAGE = 0.1
 
 FOV = 50
+
+class Logger:
+    def __init__(self, file_name="logfile.txt", log_dir="logs"):
+        os.makedirs(log_dir, exist_ok=True)
+        self.file_path = os.path.join(log_dir, file_name)
+        
+        with open(self.file_path, 'a') as f:
+            f.write(f"\n--- Logging started at {datetime.now()} ---\n")
+    
+    def log(self, message, level="INFO"):
+        """Write a log message with a timestamp."""
+        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        log_message = f"[{timestamp}] [{level}] {message}\n"
+        
+        with open(self.file_path, 'a') as f:
+            f.write(log_message)
+            
+    def clear(self):
+        """Clear the log file."""
+        with open(self.file_path, 'w') as f:
+            f.write(f"--- Log cleared at {datetime.now()} ---\n")
+
+
+# Feature Detection functions
 
 def detect_and_compute_sift(img1, img2, edgeThreshold = 10):
     """Detect keypoints and compute descriptors using SIFT."""
@@ -81,27 +104,7 @@ def detect_and_compute_fast_brisk(img1, img2):
     kp2, des2 = brisk.compute(img2, kp2)
     return kp1, des1, kp2, des2
 
-
-def draw_keypoints(img, name, kp):
-    """
-    Draw keypoints on an image. 
-    cv2.DRAW_MATCHES_FLAGS_DEFAULT or others can be used.
-    """
-    out = cv2.drawKeypoints(img, kp, None, flags=cv2.DRAW_MATCHES_FLAGS_DEFAULT)
-    draw_fitted_img(out, name, None, None, False, False, None, None)
-
-
-def draw_matches(img1, name, kp1, img2, kp2, matches, max_matches=50):
-    """
-    Draw lines between matching keypoints in two images.
-    max_matches to limit displayed matches for clarity.
-    """
-    # If you want to visualize all matches, remove the slicing [:max_matches].
-    display_matches = matches[:max_matches]
-    matched_out = cv2.drawMatches(img1, kp1, img2, kp2, display_matches, None,
-                                  flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS)
-    draw_fitted_img(matched_out, name, None, None, False, False, None, None)
-
+# template matching function
 
 def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
     """
@@ -212,6 +215,7 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
     logger.log(f"Translation diff y [{ptl[1] - ntl_y}]", level="INFO")
     return ntl, nbr, good_match
 
+# Data Management
 
 def save_features(image_path, cropped_path, roi, feature_file):
     # Save arrays in a single npz file (fastest for large arrays)
@@ -225,8 +229,56 @@ def load_features(feature_file):
     image_path = data['image_path'].item()
     return image_path, cropped_path, roi, 
 
+# Image display functions for testing and verification
 
-def fibics_to_CV(image, item, flag):
+def draw_fitted_img(img, name, tl, br, cropped_img_flag, second_shape_flag, tl2, br2):
+    # Helper to show imgs throughout process and testing.
+    s = np.shape(img)
+    w = 920 # this is kinda messed up, squishes images sometimes.
+    rimg = cv2.resize(img, (w, int(w * (s[1] / s[0]))))
+    sp = np.shape(rimg)
+    if cropped_img_flag:
+        ntl = (int(tl[0] * (sp[0] / s[0])), int(tl[1] * (sp[1] / s[1])))
+        nbr = (int(br[0] * (sp[0] / s[0])), int(br[1] * (sp[1] / s[1])))
+
+        cv2.rectangle(rimg, ntl, nbr, (255, 0, 0), 2) # blue
+
+    if second_shape_flag:
+        ntl2 = (int(tl2[0] * (sp[0] / s[0])), int(tl2[1] * (sp[1] / s[1])))
+        nbr2 = (int(br2[0] * (sp[0] / s[0])), int(br2[1] * (sp[1] / s[1])))
+
+        cv2.rectangle(rimg, ntl2, nbr2, (0, 255, 0), 2) # green
+
+    cv2.imshow(name, rimg)
+    cv2.waitKey(0)
+
+
+def draw_keypoints(img, name, kp):
+    """
+    Draw keypoints on an image. 
+    cv2.DRAW_MATCHES_FLAGS_DEFAULT or others can be used.
+    """
+    out = cv2.drawKeypoints(img, kp, None, flags=cv2.DRAW_MATCHES_FLAGS_DEFAULT)
+    draw_fitted_img(out, name, None, None, False, False, None, None)
+
+
+def draw_matches(img1, name, kp1, img2, kp2, matches, max_matches=50):
+    """
+    Draw lines between matching keypoints in two images.
+    max_matches to limit displayed matches for clarity.
+    """
+    # If you want to visualize all matches, remove the slicing [:max_matches].
+    display_matches = matches[:max_matches]
+    matched_out = cv2.drawMatches(img1, kp1, img2, kp2, display_matches, None,
+                                  flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS)
+    draw_fitted_img(matched_out, name, None, None, False, False, None, None)
+
+
+# Coordinate conversion functions pixel <-> normalized -> real
+# TODO: Types here dont really make sense. some are just geometry conversion but some of this converts much more
+
+def cordConversion_normalized_to_pixel(image, item, flag):
+    # Only supports rectangles
     if 'Rectangle' not in item:
         # If not a rectangle, ignore and continue
         return None, None
@@ -258,29 +310,86 @@ def fibics_to_CV(image, item, flag):
     return top_left, bottom_right
 
 
-def draw_fitted_img(img, name, tl, br, cropped_img_flag, second_shape_flag, tl2, br2):
-    # Helper to show imgs throughout process and testing.
-    s = np.shape(img)
-    w = 920 # this is kinda messed up, squishes images sometimes.
-    rimg = cv2.resize(img, (w, int(w * (s[1] / s[0]))))
-    sp = np.shape(rimg)
-    if cropped_img_flag:
-        ntl = (int(tl[0] * (sp[0] / s[0])), int(tl[1] * (sp[1] / s[1])))
-        nbr = (int(br[0] * (sp[0] / s[0])), int(br[1] * (sp[1] / s[1])))
+def cordConversion_normalized_to_real(jsons_geo):
+    """
+    Converts normalized rectangle coordinates into real-world units and formats them into complete strucutre.
 
-        cv2.rectangle(rimg, ntl, nbr, (255, 0, 0), 2) # blue
+    FOV saved as global, takes only the shapes and nothing else. (only supports one shape for now)
+    """ 
+    global FOV
+    real_coordinates = {
+        "Status": {
+            "Command": "Continue"
+        },
+        "StackImage": {
+            "StackName": "ROI",
+            "Settings": {
+                "BeamTuningSettings": {
+                    "AfasMode": "FocusAndStig",
+                    "AfasSearch": "Fine"
+                },
+                "Image": {
+                    "Beam": {
+                        "Name": "SEM",
+                        "Fov": {"Value": FOV, "Unit": "um"},
+                        "ScanRotation": {"Value": 0, "Unit": "deg"}
+                    },
+                    "Geometries": []
+                }
+            }
+        }
+    }
+    
 
-    if second_shape_flag:
-        ntl2 = (int(tl2[0] * (sp[0] / s[0])), int(tl2[1] * (sp[1] / s[1])))
-        nbr2 = (int(br2[0] * (sp[0] / s[0])), int(br2[1] * (sp[1] / s[1])))
+    for item in jsons_geo:
+        if 'Rectangle' not in item:
+            # If not a rectangle, ignore and continue
+            return None, None
 
-        cv2.rectangle(rimg, ntl2, nbr2, (0, 255, 0), 2) # green
+        rect = item['Rectangle']
+        offset_x = rect['Offset']['X']['Value']
+        offset_y = rect['Offset']['Y']['Value']
+        width_val = rect['Width']['Value']
+        height_val = rect['Height']['Value']
+        rotation_deg = rect['Rotation']['Value']
 
-    cv2.imshow(name, rimg)
-    cv2.waitKey(0)
+
+        # Convert to real-world units (microns)
+        real_x = offset_x * FOV
+        real_y = offset_y * FOV
+        real_w = width_val * FOV
+        real_h = height_val * FOV
+
+        # Define the polygon
+        rectangle = {
+                "Rectangle": {
+                    "Offset": {
+                        "X": {"Value": real_x, "Unit": "px"},
+                        "Y": {"Value": real_y, "Unit": "px"}
+                    },
+                    "Width": {"Value": real_w, "Unit": "px"},
+                    "Height": {"Value": real_h, "Unit": "px"},
+                    "Rotation": {"Value": 0, "Unit": "deg"}
+                }
+            }
+
+        # Append to geometries list
+        real_coordinates["StackImage"]["Settings"]["Image"]["Geometries"].append(rectangle)
+
+    # Add imaging protocol settings
+    real_coordinates["StackImage"]["Settings"]["Image"]["Protocol"] = {
+        "Id": "",
+        "SimpleImagingContext": {
+            "Dwell": {"Unit": "us", "Value": 4}
+        },
+        "PixelCount": 10000
+    }
+
+    return json.dumps(real_coordinates, indent=4)
 
 
-def convert_rect_to_fibics(image, tl, br):
+def cordConversion_pixel_to_normalized(image, tl, br):
+    # Only supports rectangles
     jsons = []
     s = np.shape(image)
     scaling_factors = (1/s[0], 1/s[1])
@@ -311,6 +420,7 @@ def convert_rect_to_fibics(image, tl, br):
     
     return jsons
 
+# template (ROI) matching
 
 def process_first_image(image_path, img_name, output_folder, logger):
     """Process the first image with ROI selection."""
@@ -327,7 +437,7 @@ def process_first_image(image_path, img_name, output_folder, logger):
     # handles rectangle without rotation, only handles one. error chec that
     for item in tmp_json:
         # Check if the current dictionary has a 'Rectangle' key
-        top_left, bottom_right = fibics_to_CV(image, item, 1)
+        top_left, bottom_right = cordConversion_normalized_to_pixel(image, item, 1)
         if top_left is None:
             continue
 
@@ -407,10 +517,10 @@ def process_next_image(image_path, img_name, output_folder, logger):
     save_features(image_path, cropped_path, (top_left, bottom_right), os.path.join(output_folder, f"metadata_{img_name}"))
 
     logger.log("Drawing Image with Matched Box Double Check after conversions.", level="INFO")
-    jsons = convert_rect_to_fibics(image, top_left, bottom_right)
+    jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
 
     for item in jsons:
-        top_left, bottom_right = fibics_to_CV(image, item, 0)
+        top_left, bottom_right = cordConversion_normalized_to_pixel(image, item, 0)
 
     return jsons
 
@@ -424,29 +534,7 @@ def dir_size(path):
     return len(os.listdir(path))
 
 
-class Logger:
-    def __init__(self, file_name="logfile.txt", log_dir="logs"):
-        os.makedirs(log_dir, exist_ok=True)
-        self.file_path = os.path.join(log_dir, file_name)
-        
-        with open(self.file_path, 'a') as f:
-            f.write(f"\n--- Logging started at {datetime.now()} ---\n")
-    
-    def log(self, message, level="INFO"):
-        """Write a log message with a timestamp."""
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        log_message = f"[{timestamp}] [{level}] {message}\n"
-        
-        with open(self.file_path, 'a') as f:
-            f.write(log_message)
-            
-    def clear(self):
-        """Clear the log file."""
-        with open(self.file_path, 'w') as f:
-            f.write(f"--- Log cleared at {datetime.now()} ---\n")
-
-
-def get_image(acqId, logger):
+def get_image_from_DMS(acqId, logger):
     global G_CLIENT_ID
 
     try:
@@ -488,22 +576,13 @@ def handle_first_iteration(logger):
                 "Image": {
                     "Beam": {
                         "Name": "SEM",
-                        "Fov": {
-                            "Value": FOV,
-                            "Unit": "um"
-                        },
-                        "ScanRotation": {
-                            "Value": 0,
-                            "Unit": "deg"
-                        }
+                        "Fov": {"Value": FOV, "Unit": "um"},
+                        "ScanRotation": {"Value": 0, "Unit": "deg"}
                     },
                     "Protocol": {
                         "Id": "",
                         "SimpleImagingContext": {
-                            "Dwell": {
-                                "Unit": "us",
-                                "Value": 4
-                            }
+                            "Dwell": {"Unit": "us", "Value": 4}
                         },
                         "PixelCount": 2000
                     }
@@ -514,94 +593,7 @@ def handle_first_iteration(logger):
     print(json.dumps(response, indent=4))  # Returning JSON output
 
 
-def convert_fibnorm_to_fibmum(jsons_geo):
-    """
-    Converts normalized rectangle coordinates into real-world units and formats them into complete strucutre.
-
-    FOV saved as global, takes only the shapes and nothing else. (only supports one shape for now)
-    """ 
-    global FOV
-    real_coordinates = {
-        "Status": {
-            "Command": "Continue"
-        },
-        "StackImage": {
-            "StackName": "ROI",
-            "Settings": {
-                "BeamTuningSettings": {
-                    "AfasMode": "FocusAndStig",
-                    "AfasSearch": "Fine"
-                },
-                "Image": {
-                    "Beam": {
-                        "Name": "SEM",
-                        "Fov": {
-                            "Value": FOV,
-                            "Unit": "um"
-                        },
-                        "ScanRotation": {
-                            "Value": 0,
-                            "Unit": "deg"
-                        }
-                    },
-                    "Geometries": []
-                }
-            }
-        }
-    }
-    
-
-    for item in jsons_geo:
-        if 'Rectangle' not in item:
-            # If not a rectangle, ignore and continue
-            return None, None
-
-        rect = item['Rectangle']
-        offset_x = rect['Offset']['X']['Value']
-        offset_y = rect['Offset']['Y']['Value']
-        width_val = rect['Width']['Value']
-        height_val = rect['Height']['Value']
-        rotation_deg = rect['Rotation']['Value']
-
-
-        # Convert to real-world units (microns)
-        real_x = offset_x * FOV
-        real_y = offset_y * FOV
-        real_w = width_val * FOV
-        real_h = height_val * FOV
-
-        # Define the polygon
-        rectangle = {
-                "Rectangle": {
-                    "Offset": {
-                        "X": {"Value": real_x, "Unit": "px"},
-                        "Y": {"Value": real_y, "Unit": "px"}
-                    },
-                    "Width": {"Value": real_w, "Unit": "px"},
-                    "Height": {"Value": real_h, "Unit": "px"},
-                    "Rotation": {"Value": 0, "Unit": "deg"}
-                }
-            }
-
-        # Append to geometries list
-        real_coordinates["StackImage"]["Settings"]["Image"]["Geometries"].append(rectangle)
-
-    # Add imaging protocol settings
-    real_coordinates["StackImage"]["Settings"]["Image"]["Protocol"] = {
-        "Id": "",
-        "SimpleImagingContext": {
-            "Dwell": {
-                "Unit": "us",
-                "Value": 4
-            }
-        },
-        "PixelCount": 10000
-    }
-
-    return json.dumps(real_coordinates, indent=4)
-
-
-def handle_qa_or_progressive(dms_stub, image_id, iteration, logger):
+def handle_QA(dms_stub, image_id, iteration, logger):
     """
     Handles quality check (QA) and progressive imaging sequences.
     """
@@ -646,9 +638,9 @@ def main():
     image_id = data.get("ImageId", "")
     # stage_position = data.get("StagePosition", None)  # Optional
 
-    input_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\img_for_mic"
-    output_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\processed_images"
-    log_output_file = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\logs"
+    overview_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\overview_images"
+    output_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\templates_and_metadata"
+    log_output_file = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\logs"
 
     logger = Logger(file_name="logs.txt", log_dir= log_output_file)
     logger.log(f"Processing iteration {iteration} with image ID {image_id}")
@@ -658,36 +650,38 @@ def main():
         handle_first_iteration(logger)
     else:
         if not image_id == "":
-            img = get_image(image_id, logger)
+            img = get_image_from_DMS(image_id, logger)
             imagei = np.array(img)
 
+            os.makedirs(overview_folder, exist_ok=True)
             os.makedirs(output_folder, exist_ok=True)
         else:
             logger.log("No image ID provided.")
 
         if iteration == 1:
             # Second iteration: Analyze overview image and request ROI imaging
-            cv2.imwrite(os.path.join(input_folder, f"tif_{(dir_size(output_folder) // 2) + 1}.tif"), imagei)
-            image_files = sorted([f for f in os.listdir(input_folder) if f.lower().endswith(('tif'))])
+            cv2.imwrite(os.path.join(overview_folder, f"tif_{(dir_size(output_folder) // 2) + 1}.tif"), imagei)
+            overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
 
-            if not image_files:
+            if not overview_images_list:
                 print("No images found in input folder.")
                 return
 
             # print("Processing first image...")
             if dir_size(output_folder) == 0:
-                jsons_geo = process_first_image(os.path.join(input_folder, image_files[0]), image_files[0], output_folder, logger)
-                fjson = convert_fibnorm_to_fibmum(jsons_geo)
+                jsons_geo = process_first_image(os.path.join(overview_folder, overview_images_list[0]), overview_images_list[0], output_folder, logger)
+                fjson = cordConversion_normalized_to_real(jsons_geo)
                 print(json.dumps(fjson, indent=4))
             else:
-                image_files = image_files[1:]  # Skip the first file
-                jsons_geo = process_next_image(os.path.join(input_folder, image_files[-1]), image_files[-1], output_folder, logger)
-                fjson = convert_fibnorm_to_fibmum(jsons_geo)
+                # TODO: make sure this actually points to the correct image
+                overview_images_list = overview_images_list[1:]  # Skip the first file
+                jsons_geo = process_next_image(os.path.join(overview_folder, overview_images_list[-1]), overview_images_list[-1], output_folder, logger)
+                fjson = cordConversion_normalized_to_real(jsons_geo)
                 print(json.dumps(fjson, indent=4))
 
         elif iteration == 2:
             # Further iterations: Perform QA or progressive imaging
-            handle_qa_or_progressive(imagei, iteration, logger)
+            handle_QA(imagei, iteration, logger)
 
         else:
             logger.log("Unexpected iteration number received.")
