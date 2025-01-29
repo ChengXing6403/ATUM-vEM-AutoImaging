@@ -29,6 +29,8 @@ BUFFERBYPIXEL = 50
 BUFFER4WIDTHHEIGTPERCENTAGE = 0.2
 BUFFER4TRANSPERCENTAGE = 0.1
 
+FOV = 50
+
 def detect_and_compute_sift(img1, img2, edgeThreshold = 10):
     """Detect keypoints and compute descriptors using SIFT."""
     sift = cv2.SIFT_create(edgeThreshold)
@@ -181,7 +183,7 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
 
     s = img2.shape
     ptl, pbr = prev_roi
-    pheight = pbr[1] - ptl[1]
+    pheight = ptl[1] - pbr[1]
     pwidth = pbr[0] - ptl[0]
     
     if abs(ptl[0] - ntl_x) > s[0] * BUFFER4TRANSPERCENTAGE:
@@ -439,18 +441,76 @@ class Logger:
             f.write(f"--- Log cleared at {datetime.now()} ---\n")
 
 
-def main():
-    #print("lol")
-    if len(sys.argv) != 2:
-        print("Usage: script.py <input1>") # added a testing flag
-        sys.exit(1)
+# def main():
+#     #print("lol")
+#     if len(sys.argv) != 2:
+#         print("Usage: script.py <input1>") # added a testing flag
+#         sys.exit(1)
 
+#     global G_CLIENT_ID
+
+#     try:
+#         acqId = sys.argv[1]
+
+#         with Rh.Open_gRPC_connection_to_DMS() as dms_channel:
+#             dms_stub = Rh.RhodiumDataModel_grpc.ModelManagementStub(dms_channel)
+#             # Display the acquisition image and allow user to select ROIs
+            
+#             buffer = Rh.GetAquisitionAsImageBuffer(acquisitionId=acqId, dms_stub=dms_stub, clientId=G_CLIENT_ID)
+            
+#             if buffer is None:
+#                 print(f'ERROR: Could not get image buffer for name="Pic" acquisitionId="{acqId}"') # changed
+#                 return []
+#             # Convert buffer to PIL Image
+#             imageSize = buffer.shape
+#             image = Image.frombuffer(mode='L', size=imageSize, data=buffer)
+
+#             # cv2.imshow("Select ROI", image)
+#             # cv2.waitKey(0)
+
+#             input_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\img_for_mic"
+#             output_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\processed_images"
+#             log_output_file = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\logs"
+
+#             imagei = np.array(image)
+
+#             cv2.imwrite(os.path.join(input_folder, f"tif_{(dir_size(output_folder) // 2) + 1}.tif"), imagei)
+#             os.makedirs(output_folder, exist_ok=True)
+#             logger = Logger(file_name="logs.txt", log_dir= log_output_file)
+
+#             logger.log("Program started.")
+
+#             image_files = sorted([f for f in os.listdir(input_folder) if f.lower().endswith(('tif'))])
+
+#             if not image_files:
+#                 print("No images found in input folder.")
+#                 return
+
+#             # print("Processing first image...")
+#             if dir_size(output_folder) == 0:
+#                 jsons = process_first_image(os.path.join(input_folder, image_files[0]), image_files[0], output_folder, logger)
+#                 print(json.dumps(jsons, indent=4))
+#             else:
+#                 image_files = image_files[1:]  # Skip the first file
+#                 jsons = process_next_image(os.path.join(input_folder, image_files[-1]), image_files[-1], output_folder, logger)
+#                 print(json.dumps(jsons, indent=4))
+
+#                 # for image_file in image_files:
+#                 #     # print(f"Processing next image: {image_file}")
+#                 #     jsons = process_next_image(os.path.join(input_folder, image_file), image_file, output_folder, logger)
+#                 #     print(json.dumps(jsons, indent=4))
+
+#             logger.log("Program ended.")
+
+#     except grpc.RpcError as e:
+#         Rh.handle_gRPC_error(e)
+
+def get_image(acqId, logger):
     global G_CLIENT_ID
 
     try:
-        acqId = sys.argv[1]
-
         with Rh.Open_gRPC_connection_to_DMS() as dms_channel:
+            logger.log("getting image")
             dms_stub = Rh.RhodiumDataModel_grpc.ModelManagementStub(dms_channel)
             # Display the acquisition image and allow user to select ROIs
             
@@ -463,21 +523,53 @@ def main():
             imageSize = buffer.shape
             image = Image.frombuffer(mode='L', size=imageSize, data=buffer)
 
-            # cv2.imshow("Select ROI", image)
-            # cv2.waitKey(0)
+            logger.log("got image")
+            return image
 
-            input_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\img_for_mic"
-            output_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\processed_images"
-            log_output_file = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\logs"
+    except grpc.RpcError as e:
+        Rh.handle_gRPC_error(e)
 
-            imagei = np.array(image)
+def main():
+    if len(sys.argv) != 2:
+        print("Usage: script.py '<json_string>'") 
+        sys.exit(1)
 
-            cv2.imwrite(os.path.join(input_folder, f"tif_{(dir_size(output_folder) // 2) + 1}.tif"), imagei)
+    input_json = sys.argv[1]
+
+    logger.log(f"Program Started")
+
+    try:
+        data = json.loads(input_json)
+    except json.JSONDecodeError:
+        print("Invalid JSON input")
+        sys.exit(1)
+
+    iteration = data.get("Iteration", 0)
+    image_id = data.get("ImageId", "")
+    # stage_position = data.get("StagePosition", None)  # Optional
+
+    input_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\img_for_mic"
+    output_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\processed_images"
+    log_output_file = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\logs"
+
+    logger = Logger(file_name="logs.txt", log_dir= log_output_file)
+    logger.log(f"Processing iteration {iteration} with image ID {image_id}")
+
+    if iteration == 0:
+        # First iteration: Move stage and request an overview image
+        handle_first_iteration(logger)
+    else:
+        if not image_id == "":
+            img = get_image(image_id, logger)
+            imagei = np.array(img)
+
             os.makedirs(output_folder, exist_ok=True)
-            logger = Logger(file_name="logs.txt", log_dir= log_output_file)
+        else:
+            logger.log("No image ID provided.")
 
-            logger.log("Program started.")
-
+        if iteration == 1:
+            # Second iteration: Analyze overview image and request ROI imaging
+            cv2.imwrite(os.path.join(input_folder, f"tif_{(dir_size(output_folder) // 2) + 1}.tif"), imagei)
             image_files = sorted([f for f in os.listdir(input_folder) if f.lower().endswith(('tif'))])
 
             if not image_files:
@@ -486,26 +578,178 @@ def main():
 
             # print("Processing first image...")
             if dir_size(output_folder) == 0:
-                jsons = process_first_image(os.path.join(input_folder, image_files[0]), image_files[0], output_folder, logger)
-                print(json.dumps(jsons, indent=4))
+                jsons_geo = process_first_image(os.path.join(input_folder, image_files[0]), image_files[0], output_folder, logger)
+                fjson = convert_fibnorm_to_fibmum(jsons_geo)
+                print(json.dumps(fjson, indent=4))
             else:
                 image_files = image_files[1:]  # Skip the first file
-                jsons = process_next_image(os.path.join(input_folder, image_files[-1]), image_files[-1], output_folder, logger)
-                print(json.dumps(jsons, indent=4))
+                jsons_geo = process_next_image(os.path.join(input_folder, image_files[-1]), image_files[-1], output_folder, logger)
+                fjson = convert_fibnorm_to_fibmum(jsons_geo)
+                print(json.dumps(fjson, indent=4))
 
-                # for image_file in image_files:
-                #     # print(f"Processing next image: {image_file}")
-                #     jsons = process_next_image(os.path.join(input_folder, image_file), image_file, output_folder, logger)
-                #     print(json.dumps(jsons, indent=4))
+        elif iteration == 2:
+            # Further iterations: Perform QA or progressive imaging
+            handle_qa_or_progressive(imagei, iteration, logger)
 
-            logger.log("Program ended.")
+        else:
+            logger.log("Unexpected iteration number received.")
+    
+    logger.log("Program ended.")
 
-            
+
+# Functions for different cases
+def handle_first_iteration(logger):
+    """
+    Handles the first iteration by moving the stage and acquiring an overview image.
+    """
+    logger.log("Iteration 0, setting imaging settings.")
+
+    response = {
+        "Status": {
+            "Command": "Continue"
+        },
+        "StackImage": {
+            "StackName": "Overview",
+            "Settings": {
+                "Image": {
+                    "Beam": {
+                        "Name": "SEM",
+                        "Fov": {
+                            "Value": FOV,
+                            "Unit": "um"
+                        },
+                        "ScanRotation": {
+                            "Value": 0,
+                            "Unit": "deg"
+                        }
+                    },
+                    "Protocol": {
+                        "Id": "",
+                        "SimpleImagingContext": {
+                            "Dwell": {
+                                "Unit": "us",
+                                "Value": 4
+                            }
+                        },
+                        "PixelCount": 2000
+                    }
+                }
+            }
+        }
+    }
+    print(json.dumps(response, indent=4))  # Returning JSON output
+
+def convert_fibnorm_to_fibmum(jsons_geo):
+    """
+    Converts normalized rectangle coordinates into real-world units and formats them into complete strucutre.
+
+    FOV saved as global, takes only the shapes and nothing else. (only supports one shape for now)
+    """ 
+    global FOV
+    real_coordinates = {
+        "Status": {
+            "Command": "Continue"
+        },
+        "StackImage": {
+            "StackName": "ROI",
+            "Settings": {
+                "BeamTuningSettings": {
+                    "AfasMode": "FocusAndStig",
+                    "AfasSearch": "Fine"
+                },
+                "Image": {
+                    "Beam": {
+                        "Name": "SEM",
+                        "Fov": {
+                            "Value": FOV,
+                            "Unit": "um"
+                        },
+                        "ScanRotation": {
+                            "Value": 0,
+                            "Unit": "deg"
+                        }
+                    },
+                    "Geometries": []
+                }
+            }
+        }
+    }
+    
+
+    for item in jsons_geo:
+        if 'Rectangle' not in item:
+            # If not a rectangle, ignore and continue
+            return None, None
+
+        rect = item['Rectangle']
+        offset_x = rect['Offset']['X']['Value']
+        offset_y = rect['Offset']['Y']['Value']
+        width_val = rect['Width']['Value']
+        height_val = rect['Height']['Value']
+        rotation_deg = rect['Rotation']['Value']
 
 
-    except grpc.RpcError as e:
-        Rh.handle_gRPC_error(e)
+        # Convert to real-world units (microns)
+        real_x = offset_x * FOV
+        real_y = offset_y * FOV
+        real_w = width_val * FOV
+        real_h = height_val * FOV
 
+        # Define the polygon
+        rectangle = {
+                "Rectangle": {
+                    "Offset": {
+                        "X": {"Value": real_x, "Unit": "px"},
+                        "Y": {"Value": real_y, "Unit": "px"}
+                    },
+                    "Width": {"Value": real_w, "Unit": "px"},
+                    "Height": {"Value": real_h, "Unit": "px"},
+                    "Rotation": {"Value": 0, "Unit": "deg"}
+                }
+            }
+
+        # Append to geometries list
+        real_coordinates["StackImage"]["Settings"]["Image"]["Geometries"].append(rectangle)
+
+    # Add imaging protocol settings
+    real_coordinates["StackImage"]["Settings"]["Image"]["Protocol"] = {
+        "Id": "",
+        "SimpleImagingContext": {
+            "Dwell": {
+                "Unit": "us",
+                "Value": 4
+            }
+        },
+        "PixelCount": 10000
+    }
+
+    return json.dumps(real_coordinates, indent=4)
+
+
+def handle_qa_or_progressive(dms_stub, image_id, iteration, logger):
+    """
+    Handles quality check (QA) and progressive imaging sequences.
+    """
+    logger.log(f"Performing QA or progressive imaging on image {image_id} at iteration {iteration}.")
+
+    # Placeholder for QA check
+
+    draw_fitted_img(image_id, "QA Image", None, None, False, False, None, None)
+    is_image_good = True
+
+    if is_image_good:
+        response = {
+            "Status": {
+                "Command": "Continue",
+                "Messages": [
+                    "All good"
+                ]
+            }
+        }
+    else:
+        response = {}
+
+    print(json.dumps(response, indent=4))  # Returning JSON output
 
 if __name__ == "__main__":
     main()
