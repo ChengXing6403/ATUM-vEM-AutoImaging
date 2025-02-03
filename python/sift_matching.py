@@ -536,8 +536,6 @@ def main():
 
     input_json = sys.argv[1]
 
-    logger.log(f"Program Started")
-
     try:
         data = json.loads(input_json)
     except json.JSONDecodeError:
@@ -553,6 +551,7 @@ def main():
     log_output_file = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\logs"
 
     logger = Logger(file_name="logs.txt", log_dir= log_output_file)
+    logger.log(f"Program Started")
     logger.log(f"Processing iteration {iteration} with image ID {image_id}")
 
     if iteration == 0:
