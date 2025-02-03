@@ -530,20 +530,30 @@ def get_image(acqId, logger):
         Rh.handle_gRPC_error(e)
 
 def main():
-    if len(sys.argv) != 2:
-        print("Usage: script.py '<json_string>'") 
+    # if len(sys.argv) != 2:
+    #     print("Usage: script.py '<json_string>' iteration") 
+    #     sys.exit(1)
+
+    # moved logger, reading cmd args instead of json. 
+
+    # input_json = sys.argv[1]
+
+    # try:
+    #     data = json.loads(input_json)
+    # except json.JSONDecodeError:
+    #     print("Invalid JSON input")
+    #     sys.exit(1)
+
+    # iteration = data.get("Iteration", 0)
+    # image_id = data.get("ImageId", "")
+
+    if not (len(sys.argv) == 3 or len(sys.argv) == 2):
+        print("Usage: script.py <image_id> <iteration>")
         sys.exit(1)
 
-    input_json = sys.argv[1]
-
-    try:
-        data = json.loads(input_json)
-    except json.JSONDecodeError:
-        print("Invalid JSON input")
-        sys.exit(1)
-
-    iteration = data.get("Iteration", 0)
-    image_id = data.get("ImageId", "")
+    # Read command-line arguments
+    image_id = sys.argv[1]  # First argument after script name
+    iteration = int(sys.argv[2])
     # stage_position = data.get("StagePosition", None)  # Optional
 
     input_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\img_for_mic"
