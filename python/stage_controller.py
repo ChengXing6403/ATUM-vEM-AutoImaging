@@ -667,6 +667,21 @@ def main():
             logger.log("No image ID provided.")
 
         if iteration == 1:
+            
+            own_data = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement"
+            for filename in os.listdir(own_data):
+                print(filename)
+                file_path = os.path.join(own_data, filename)
+                if os.path.isfile(file_path) or os.path.islink(file_path):
+                    os.remove(file_path)  # Remove files and symbolic links
+                elif os.path.isdir(file_path):
+                    for root, dirs, files in os.walk(file_path, topdown=False):
+                        for name in files:
+                            os.remove(os.path.join(root, name))
+                        for name in dirs:
+                            os.rmdir(os.path.join(root, name))
+                    os.rmdir(file_path)  # Remove the now-empty directory
+
             # Second iteration: Analyze overview image and request ROI imaging
             cv2.imwrite(os.path.join(overview_folder, f"tif_{(dir_size(output_folder) // 2) + 1}.tif"), imagei)
             overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
