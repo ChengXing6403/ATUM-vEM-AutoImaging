@@ -637,7 +637,7 @@ def main():
 
     # stage_position = data.get("StagePosition", None)  # Optional
 
-    if not (len(sys.argv) == 3): # removed 2 check
+    if not (len(sys.argv) == 3 or len(sys.argv) == 2): # removed 2 check
         print("Usage: script.py <image_id> <iteration>")
         sys.exit(1)
 
