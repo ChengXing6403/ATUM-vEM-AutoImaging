@@ -671,6 +671,8 @@ def main():
             own_data = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement"
             for filename in os.listdir(own_data):
                 file_path = os.path.join(own_data, filename)
+                if filename == "logs":
+                    continue
                 if os.path.isfile(file_path) or os.path.islink(file_path):
                     os.remove(file_path)  # Remove files and symbolic links
                 elif os.path.isdir(file_path):
