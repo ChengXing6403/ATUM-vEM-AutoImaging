@@ -380,9 +380,9 @@ def cordConversion_normalized_to_real(jsons_geo):
     real_coordinates["StackImage"]["Settings"]["Image"]["Protocol"] = {
         "Id": "",
         "SimpleImagingContext": {
-            "Dwell": {"Unit": "us", "Value": 4}
-        },
-        "PixelCount": 10000
+            "Dwell": {"Unit": "us", "Value": 4},
+            "PixelCount": 10000
+        }
     }
 
     return real_coordinates
