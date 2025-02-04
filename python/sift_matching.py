@@ -638,9 +638,9 @@ def handle_first_iteration(logger):
                             "Dwell": {
                                 "Unit": "us",
                                 "Value": 4
-                            }
-                        },
-                        "PixelCount": 2000
+                            },
+                            "PixelCount": 2000
+                        }
                     }
                 }
             }
