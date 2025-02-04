@@ -364,11 +364,11 @@ def cordConversion_normalized_to_real(jsons_geo):
         rectangle = {
                 "Rectangle": {
                     "Offset": {
-                        "X": {"Value": real_x, "Unit": "px"},
-                        "Y": {"Value": real_y, "Unit": "px"}
+                        "X": {"Value": real_x, "Unit": "um"},
+                        "Y": {"Value": real_y, "Unit": "um"}
                     },
-                    "Width": {"Value": real_w, "Unit": "px"},
-                    "Height": {"Value": real_h, "Unit": "px"},
+                    "Width": {"Value": real_w, "Unit": "um"},
+                    "Height": {"Value": real_h, "Unit": "um"},
                     "Rotation": {"Value": 0, "Unit": "deg"}
                 }
             }
@@ -409,11 +409,11 @@ def cordConversion_pixel_to_normalized(image, tl, br):
     jsons.append({
                 "Rectangle": {
                     "Offset": {
-                        "X": {"Value": center[0], "Unit": "px"},
-                        "Y": {"Value": center[1], "Unit": "px"}
+                        "X": {"Value": center[0], "Unit": "um"},
+                        "Y": {"Value": center[1], "Unit": "um"}
                     },
-                    "Width": {"Value": w, "Unit": "px"},
-                    "Height": {"Value": h, "Unit": "px"},
+                    "Width": {"Value": w, "Unit": "um"},
+                    "Height": {"Value": h, "Unit": "um"},
                     "Rotation": {"Value": 0, "Unit": "deg"}
                 }
             })
@@ -427,6 +427,7 @@ def process_first_image(image_path, img_name, output_folder, logger):
     image = cv2.imread(image_path)
     rois, scaling_factors, img = displayAcquisition_ROI("671a6ea12e87802ced00b7b1", None, None, "Overview", 1, image)
 
+    # TODO: Doesnt support no ROI selections
     if not rois[0]:
         print("No ROI selected.")
         return
