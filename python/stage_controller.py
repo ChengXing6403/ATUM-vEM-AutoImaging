@@ -385,7 +385,7 @@ def cordConversion_normalized_to_real(jsons_geo):
         "PixelCount": 10000
     }
 
-    return json.dumps(real_coordinates, indent=4)
+    return real_coordinates
 
 
 def cordConversion_pixel_to_normalized(image, tl, br):
