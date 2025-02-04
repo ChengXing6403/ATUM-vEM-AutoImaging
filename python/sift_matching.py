@@ -573,6 +573,7 @@ def main():
             imagei = np.array(img)
 
             os.makedirs(output_folder, exist_ok=True)
+            os.makedirs(input_folder, exist_ok=True)
         else:
             logger.log("No image ID provided.")
 

@@ -582,9 +582,9 @@ def handle_first_iteration(logger):
                     "Protocol": {
                         "Id": "",
                         "SimpleImagingContext": {
-                            "Dwell": {"Unit": "us", "Value": 4}
-                        },
-                        "PixelCount": 2000
+                            "Dwell": {"Unit": "us", "Value": 4},
+                            "PixelCount": 2000
+                        }
                     }
                 }
             }
@@ -620,29 +620,37 @@ def handle_QA(dms_stub, image_id, iteration, logger):
 
 
 def main():
-    if len(sys.argv) != 2:
-        print("Usage: script.py '<json_string>'") 
-        sys.exit(1)
+    # if len(sys.argv) != 2:
+    #     print("Usage: script.py '<json_string>'") 
+    #     sys.exit(1)
 
-    input_json = sys.argv[1]
+    # input_json = sys.argv[1]
 
-    logger.log(f"Program Started")
+    # try:
+    #     data = json.loads(input_json)
+    # except json.JSONDecodeError:
+    #     print("Invalid JSON input")
+    #     sys.exit(1)
 
-    try:
-        data = json.loads(input_json)
-    except json.JSONDecodeError:
-        print("Invalid JSON input")
-        sys.exit(1)
+    # iteration = data.get("Iteration", 0)
+    # image_id = data.get("ImageId", "")
 
-    iteration = data.get("Iteration", 0)
-    image_id = data.get("ImageId", "")
     # stage_position = data.get("StagePosition", None)  # Optional
+
+    if not (len(sys.argv) == 3): # removed 2 check
+        print("Usage: script.py <image_id> <iteration>")
+        sys.exit(1)
+
+    # Read command-line arguments
+    image_id = sys.argv[1]  # First argument after script name
+    iteration = int(sys.argv[2])
 
     overview_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\overview_images"
     output_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\templates_and_metadata"
     log_output_file = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\logs"
 
     logger = Logger(file_name="logs.txt", log_dir= log_output_file)
+    logger.log(f"Program Started")
     logger.log(f"Processing iteration {iteration} with image ID {image_id}")
 
     if iteration == 0:
