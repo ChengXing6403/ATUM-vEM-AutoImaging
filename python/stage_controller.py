@@ -594,7 +594,7 @@ def handle_first_iteration(logger):
     print(json.dumps(response, indent=4))  # Returning JSON output
 
 
-def handle_QA(dms_stub, image_id, iteration, logger):
+def handle_QA(image_id, iteration, logger):
     """
     Handles quality check (QA) and progressive imaging sequences.
     """
