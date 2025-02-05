@@ -607,7 +607,7 @@ def handle_QA(image_id, iteration, logger):
     if is_image_good:
         response = {
             "Status": {
-                "Command": "Continue",
+                "Command": "Finish",
                 "Messages": [
                     "All good"
                 ]
