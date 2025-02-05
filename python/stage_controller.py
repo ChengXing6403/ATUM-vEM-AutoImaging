@@ -364,12 +364,12 @@ def cordConversion_normalized_to_real(jsons_geo):
         rectangle = {
                 "Rectangle": {
                     "Offset": {
-                        "X": {"Value": real_x, "Unit": "um"},
-                        "Y": {"Value": real_y, "Unit": "um"}
+                        "X": {"Unit": "um", "Value": real_x},
+                        "Y": {"Unit": "um", "Value": real_y}
                     },
-                    "Width": {"Value": real_w, "Unit": "um"},
-                    "Height": {"Value": real_h, "Unit": "um"},
-                    "Rotation": {"Value": 0, "Unit": "deg"}
+                    "Width": {"Unit": "um", "Value": real_w},
+                    "Height": {"Unit": "um", "Value": real_h},
+                    "Rotation": {"Unit": "deg", "Value": 0}
                 }
             }
 
