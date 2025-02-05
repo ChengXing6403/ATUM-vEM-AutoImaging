@@ -428,9 +428,8 @@ def process_first_image(image_path, img_name, output_folder, logger):
     rois, scaling_factors, img = displayAcquisition_ROI("671a6ea12e87802ced00b7b1", None, None, "Overview", 1, image)
 
     # TODO: Doesnt support no ROI selections
-    if not rois[0]:
-        print("No ROI selected.")
-        return
+    if rois == []:
+        return tmp_json
 
     tmp_json = []
     Normalize_Scale(tmp_json, rois, scaling_factors)
