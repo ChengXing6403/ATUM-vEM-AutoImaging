@@ -58,7 +58,7 @@ class Logger:
 
 def detect_and_compute_sift(img1, img2, edgeThreshold = 10):
     """Detect keypoints and compute descriptors using SIFT."""
-    sift = cv2.SIFT_create(edgeThreshold)
+    sift = cv2.SIFT_create(edgeThreshold=edgeThreshold, sigma = 1.6) # 0.3 min to detect features. 0.5 works nice. 1.6 is default
     kp1, des1 = sift.detectAndCompute(img1, None)
     kp2, des2 = sift.detectAndCompute(img2, None)
     return kp1, des1, kp2, des2
@@ -147,7 +147,7 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
             logger.log("No descriptors found first image.", level="BUG")
         else:
             logger.log("No descriptors found second image.", level="BUG")
-        return None, None
+        return None, None, False
 
     for kp in kp1:
         kp1_full.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
@@ -469,7 +469,9 @@ def process_next_image(image_path, img_name, output_folder, logger):
     
     top_left, bottom_right, good_match_SIFT = stitch_images(old_cropped_image, image, prev_roi, 0.75, "SIFT", logger)
 
-    top_left1, bottom_right1, good_match_FB = stitch_images(old_cropped_image, image, prev_roi, 0.25, "FAST_BRIEF", logger)
+    # TODO: changing scale can cause some error
+    # TODO: Fast breif computes features with some smaller boundry
+    top_left1, bottom_right1, good_match_FB = stitch_images(old_cropped_image, image, prev_roi, 1, "FAST_BRIEF", logger)
 
     if top_left is None or bottom_right is None:
         # error in stitching
@@ -477,8 +479,8 @@ def process_next_image(image_path, img_name, output_folder, logger):
 
     s = np.shape(image)
     # no reflection done
-    top_left = (top_left[0], int(top_left[1]))
-    bottom_right = (bottom_right[0], int(bottom_right[1]))
+    top_left = (int(top_left[0]), int(top_left[1]))
+    bottom_right = (int(bottom_right[0]), int(bottom_right[1]))
 
     top_left1 = (top_left1[0], int(top_left1[1]))
     bottom_right1 = (bottom_right1[0], int(bottom_right1[1]))
@@ -507,7 +509,7 @@ def process_next_image(image_path, img_name, output_folder, logger):
     logger.log("Drawing Image with Matched Box.", level="INFO")
     draw_fitted_img(image, "Estimated BB", top_left, bottom_right, True, True, top_left1, bottom_right1)
 
-    cropped_image = image[int(top_left[1]):int(bottom_right[1]), int(top_left[0]):int(bottom_right[0])]
+    cropped_image = image[int(bottom_right[1]):int(top_left[1]), int(top_left[0]):int(bottom_right[0])]
 
     logger.log("Drawing Cropped Image.")
     draw_fitted_img(cropped_image, "Cropped Image", None, None, False, False, None, None)
