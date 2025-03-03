@@ -473,6 +473,9 @@ def process_next_image(image_path, img_name, output_folder, logger):
     # TODO: Fast breif computes features with some smaller boundry
     top_left1, bottom_right1, good_match_FB = stitch_images(old_cropped_image, image, prev_roi, 1, "FAST_BRIEF", logger)
 
+    top_left = top_left1
+    bottom_right = bottom_right1
+
     if top_left is None or bottom_right is None:
         # error in stitching
         return []
@@ -661,7 +664,8 @@ def main():
     else:
         if not image_id == "":
             img = get_image_from_DMS(image_id, logger)
-            imagei = np.array(img)
+            imageii = np.array(img)
+            imagei = imageii.reshape(imageii.shape[1], imageii.shape[0], -1)
 
             os.makedirs(overview_folder, exist_ok=True)
             os.makedirs(output_folder, exist_ok=True)
