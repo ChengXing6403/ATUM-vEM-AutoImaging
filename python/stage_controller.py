@@ -464,6 +464,20 @@ def process_first_image(image_path, img_name, output_folder, logger):
     return tmp_json
 
 
+def add_buffer(image, top_left, bottom_right):
+    # TODO: fix this function
+    s = np.shape(image)
+    buffer = BUFFERBYPIXEL # move so it only affects the image taken
+    if top_left[0] - buffer > 0:
+        top_left = (top_left[0] - buffer, top_left[1])
+    if top_left[1] - buffer > 0:
+        top_left = (top_left[0], top_left[1] - buffer)
+    if bottom_right[0] + buffer < s[0]:
+        bottom_right = (bottom_right[0] + buffer, bottom_right[1])
+    if bottom_right[1] + buffer < s[1]:
+        bottom_right = (bottom_right[0], bottom_right[1] + buffer)
+
+
 def process_next_image(image_path, img_name, output_folder, logger):
     """Process subsequent images using SIFT stitching."""
     npz_files = sorted([f for f in os.listdir(output_folder) if f.startswith('metadata_') and f.endswith('.npz')])
@@ -491,34 +505,11 @@ def process_next_image(image_path, img_name, output_folder, logger):
         # error in stitching
         return []
 
-    s = np.shape(image)
-    # no reflection done
     top_left = (int(top_left[0]), int(top_left[1]))
     bottom_right = (int(bottom_right[0]), int(bottom_right[1]))
 
-    top_left1 = (top_left1[0], int(top_left1[1]))
-    bottom_right1 = (bottom_right1[0], int(bottom_right1[1]))
-
-    draw_fitted_img(image, "Estimated BB", top_left, bottom_right, True, True, top_left1, bottom_right1)
-
-    buffer = BUFFERBYPIXEL # move so it only affects the image taken
-    if top_left[0] - buffer > 0:
-        top_left = (top_left[0] - buffer, top_left[1])
-    if top_left[1] - buffer > 0:
-        top_left = (top_left[0], top_left[1] - buffer)
-    if bottom_right[0] + buffer < s[0]:
-        bottom_right = (bottom_right[0] + buffer, bottom_right[1])
-    if bottom_right[1] + buffer < s[1]:
-        bottom_right = (bottom_right[0], bottom_right[1] + buffer)
-    
-    if top_left1[0] - buffer > 0:
-        top_left1 = (top_left1[0] - buffer, top_left1[1])
-    if top_left1[1] - buffer > 0:
-        top_left1 = (top_left1[0], top_left1[1] - buffer)
-    if bottom_right1[0] + buffer < s[0]:
-        bottom_right1 = (bottom_right1[0] + buffer, bottom_right1[1])
-    if bottom_right1[1] + buffer < s[1]:
-        bottom_right1 = (bottom_right1[0], bottom_right1[1] + buffer)
+    top_left1 = (int(top_left1[0]), int(top_left1[1]))
+    bottom_right1 = (int(bottom_right1[0]), int(bottom_right1[1]))
 
     logger.log("Drawing Image with Matched Box.", level="INFO")
     draw_fitted_img(image, "Estimated BB", top_left, bottom_right, True, True, top_left1, bottom_right1)
