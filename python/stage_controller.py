@@ -243,7 +243,7 @@ def draw_fitted_img(img, name, tl = None, br = None, cropped_img_flag = False):
     # Helper to show imgs throughout process and testing.
     s = np.shape(img)
     w = 920 # this is kinda messed up, squishes images sometimes.
-    rimg = cv2.resize(img, (w, int(w * (s[1] / s[0]))))
+    rimg = cv2.resize(img, (int(w * (s[0] / s[1])), w))
     sp = np.shape(rimg)
     if cropped_img_flag:
         ntl = (int(tl[0] * (sp[0] / s[0])), int(tl[1] * (sp[1] / s[1])))
