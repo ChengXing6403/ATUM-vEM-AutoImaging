@@ -126,6 +126,7 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
     gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY)
     gray2 = cv2.cvtColor(img2, cv2.COLOR_BGR2GRAY)
     good_match = True
+    translation = (0, 0)
     
     # Use SIFT to detect and compute key points and descriptors
     kp1_full = []
@@ -201,16 +202,13 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
     pheight = ptl[1] - pbr[1]
     pwidth = pbr[0] - ptl[0]
 
-    logger.log(f"[{pheight}], [{pwidth}]", level="INFO")
-    logger.log(f"[{nheight}], [{nwidth}]", level="INFO")
-    logger.log(f"[{ptl}], [{ntl}]", level="INFO")
+    logger.log(f"Previous height and width: [{pheight}], [{pwidth}]", level="INFO")
+    logger.log(f"Current height and width: [{nheight}], [{nwidth}]", level="INFO")
+    logger.log(f"Prev vs curr top left: [{ptl}], [{ntl}]", level="INFO")
     
-    logger.log(f"[{ptl[0] - ntl[0]}], [{s[0] * BUFFER4TRANSPERCENTAGE}]", level="INFO")
-    if abs(ptl[0] - ntl[0]) > s[0] * BUFFER4TRANSPERCENTAGE:
-        good_match = False
-    logger.log(f"[{ptl[1] - ntl[1]}], [{s[1] * BUFFER4TRANSPERCENTAGE}]", level="INFO")
-    if abs(ptl[1] - ntl[1]) > s[1] * BUFFER4TRANSPERCENTAGE:
-        good_match = False
+    translation = (ptl[0] - ntl[0], ptl[1] - ntl[1])
+    logger.log(f"Translation: [{translation}]", level="INFO")
+
     logger.log(f"[{nwidth - pwidth}], [{s[0] * BUFFER4WIDTHHEIGTPERCENTAGE}]", level="INFO")
     if abs(nwidth - pwidth) > s[0] * BUFFER4WIDTHHEIGTPERCENTAGE:
         good_match = False
@@ -223,7 +221,7 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
     draw_matches(img1, f"{feature_detector}", kp1_full, img2, kp2_full, matches)
 
     logger.log(f"Is it a good match [{good_match}]", level="INFO")
-    return ntl, nbr, good_match
+    return ntl, nbr, good_match, translation
 
 # Data Management
 
@@ -241,7 +239,7 @@ def load_features(feature_file):
 
 # Image display functions for testing and verification
 
-def draw_fitted_img(img, name, tl, br, cropped_img_flag, second_shape_flag, tl2, br2):
+def draw_fitted_img(img, name, tl = None, br = None, cropped_img_flag = False):
     # Helper to show imgs throughout process and testing.
     s = np.shape(img)
     w = 920 # this is kinda messed up, squishes images sometimes.
@@ -252,12 +250,6 @@ def draw_fitted_img(img, name, tl, br, cropped_img_flag, second_shape_flag, tl2,
         nbr = (int(br[0] * (sp[0] / s[0])), int(br[1] * (sp[1] / s[1])))
 
         cv2.rectangle(rimg, ntl, nbr, (255, 0, 0), 2) # blue
-
-    if second_shape_flag:
-        ntl2 = (int(tl2[0] * (sp[0] / s[0])), int(tl2[1] * (sp[1] / s[1])))
-        nbr2 = (int(br2[0] * (sp[0] / s[0])), int(br2[1] * (sp[1] / s[1])))
-
-        cv2.rectangle(rimg, ntl2, nbr2, (0, 255, 0), 2) # green
 
     cv2.imshow(name, rimg)
     cv2.waitKey(0)
@@ -273,7 +265,7 @@ def draw_keypoints(img, name, kp):
     cv2.DRAW_MATCHES_FLAGS_DEFAULT or others can be used.
     """
     out = cv2.drawKeypoints(img, kp, None, flags=cv2.DRAW_MATCHES_FLAGS_DEFAULT)
-    draw_fitted_img(out, name, None, None, False, False, None, None)
+    draw_fitted_img(out, name)
 
 
 def draw_matches(img1, name, kp1, img2, kp2, matches, max_matches=50):
@@ -285,7 +277,7 @@ def draw_matches(img1, name, kp1, img2, kp2, matches, max_matches=50):
     display_matches = matches[:max_matches]
     matched_out = cv2.drawMatches(img1, kp1, img2, kp2, display_matches, None,
                                   flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS)
-    draw_fitted_img(matched_out, name, None, None, False, False, None, None)
+    draw_fitted_img(matched_out, name)
 
 
 # Coordinate conversion functions pixel <-> normalized -> real
@@ -319,7 +311,7 @@ def cordConversion_normalized_to_pixel(image, item, flag):
     top_left = (top_left[0], int(s[1] - top_left[1]))
     bottom_right = (bottom_right[0], int(s[1] - bottom_right[1]))
     
-    draw_fitted_img(image, "BB converted from JSON", top_left, bottom_right, True, False, None, None)
+    draw_fitted_img(image, "BB converted from JSON", top_left, bottom_right, True)
 
     return top_left, bottom_right
 
@@ -458,7 +450,7 @@ def process_first_image(image_path, img_name, output_folder, logger):
         # keypoints, descriptors = perform_sift_ROI(image, top_left, bottom_right)
         cropped_image = image[int(bottom_right[1]):int(top_left[1]), int(top_left[0]):int(bottom_right[0])]
 
-        draw_fitted_img(cropped_image, "Cropped Image", None, None, False, False, None, None)
+        draw_fitted_img(cropped_image, "Cropped Image", None, None, False)
 
         cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
         cv2.imwrite(cropped_path, cropped_image)
@@ -481,6 +473,18 @@ def add_buffer(image, top_left, bottom_right):
         bottom_right = (bottom_right[0], bottom_right[1] + buffer)
 
 
+def template_matching(template, image, prev_roi, logger):
+    
+    top_left, bottom_right, good_match, translation = stitch_images(template, image, prev_roi, 1, "FAST_BRIEF", logger)
+    
+    # stitch_images(old_cropped_image, image, prev_roi, 0.75, "SIFT", logger)
+
+    # TODO: changing scale can cause some error
+    # TODO: Fast breif computes features with some smaller boundry
+    print(top_left, bottom_right)
+    return int(top_left), int(bottom_right)
+
+
 def process_next_image(image_path, img_name, output_folder, logger):
     """Process subsequent images using SIFT stitching."""
     npz_files = sorted([f for f in os.listdir(output_folder) if f.startswith('metadata_') and f.endswith('.npz')])
@@ -495,27 +499,16 @@ def process_next_image(image_path, img_name, output_folder, logger):
     old_cropped_image = cv2.imread(str(cropped_path))
     image = cv2.imread(str(image_path))
     
-    top_left, bottom_right, good_match_SIFT = stitch_images(old_cropped_image, image, prev_roi, 0.75, "SIFT", logger)
+    top_left, bottom_right = template_matching(old_cropped_image, image, prev_roi, logger)
 
-    # TODO: changing scale can cause some error
-    # TODO: Fast breif computes features with some smaller boundry
-    top_left1, bottom_right1, good_match_FB = stitch_images(old_cropped_image, image, prev_roi, 1, "FAST_BRIEF", logger)
-
-    top_left = top_left1
-    bottom_right = bottom_right1
+    print(top_left, bottom_right)
 
     if top_left is None or bottom_right is None:
         # error in stitching
         return []
 
-    top_left = (int(top_left[0]), int(top_left[1]))
-    bottom_right = (int(bottom_right[0]), int(bottom_right[1]))
-
-    top_left1 = (int(top_left1[0]), int(top_left1[1]))
-    bottom_right1 = (int(bottom_right1[0]), int(bottom_right1[1]))
-
     logger.log("Drawing Image with Matched Box.", level="INFO")
-    draw_fitted_img(image, "Estimated BB", top_left, bottom_right, True, True, top_left1, bottom_right1)
+    draw_fitted_img(image, "Estimated BB", top_left, bottom_right, True)
 
     cropped_image = image[int(bottom_right[1]):int(top_left[1]), int(top_left[0]):int(bottom_right[0])]
 
@@ -611,7 +604,7 @@ def handle_QA(image_id, iteration, logger):
 
     # Placeholder for QA check
 
-    draw_fitted_img(image_id, "QA Image", None, None, False, False, None, None)
+    draw_fitted_img(image_id, "QA Image")
     is_image_good = True
 
     if is_image_good:
