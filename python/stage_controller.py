@@ -481,7 +481,7 @@ def template_matching(template, image, prev_roi, logger):
 
     # TODO: changing scale can cause some error
     # TODO: Fast breif computes features with some smaller boundry
-    return (int(top_left[0]), int(top_left[1]))
+    return (int(top_left[0]), int(top_left[1])), (int(bottom_right[0]), int(bottom_right[1]))
 
 
 def process_next_image(image_path, img_name, output_folder, logger):
