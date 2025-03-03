@@ -481,8 +481,7 @@ def template_matching(template, image, prev_roi, logger):
 
     # TODO: changing scale can cause some error
     # TODO: Fast breif computes features with some smaller boundry
-    print(top_left, bottom_right)
-    return int(top_left), int(bottom_right)
+    return (int(top_left[0]), int(top_left[1]))
 
 
 def process_next_image(image_path, img_name, output_folder, logger):
@@ -500,8 +499,6 @@ def process_next_image(image_path, img_name, output_folder, logger):
     image = cv2.imread(str(image_path))
     
     top_left, bottom_right = template_matching(old_cropped_image, image, prev_roi, logger)
-
-    print(top_left, bottom_right)
 
     if top_left is None or bottom_right is None:
         # error in stitching
