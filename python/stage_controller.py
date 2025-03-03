@@ -184,8 +184,7 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
     logger.log(f"Features [{len(kp1_full)}][{len(kp2_full)}]", level="INFO")
     logger.log(f"Matches [{len(matches)}]", level="INFO")
 
-    # Top-left corner (0,0)
-    # Bottom-right corner (w,h)
+    # Transform top left and bottom right coordinates relative to cv2 coordinate system
     h, w = img1.shape[:2]
 
     # Transform top-left
@@ -201,14 +200,19 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
     ptl, pbr = prev_roi
     pheight = ptl[1] - pbr[1]
     pwidth = pbr[0] - ptl[0]
+
+    logger.log(f"[{pheight}], [{pwidth}]", level="INFO")
     
+    logger.log(f"[{ptl[0] - ntl[0]}], [{s[0] * BUFFER4TRANSPERCENTAGE}]", level="INFO")
     if abs(ptl[0] - ntl[0]) > s[0] * BUFFER4TRANSPERCENTAGE:
         good_match = False
+    logger.log(f"[{ptl[1] - ntl[1]}], [{s[1] * BUFFER4TRANSPERCENTAGE}]", level="INFO")
     if abs(ptl[1] - ntl[1]) > s[1] * BUFFER4TRANSPERCENTAGE:
         good_match = False
-
+    logger.log(f"[{nwidth - pwidth}], [{s[0] * BUFFER4WIDTHHEIGTPERCENTAGE}]", level="INFO")
     if abs(nwidth - pwidth) > s[0] * BUFFER4WIDTHHEIGTPERCENTAGE:
         good_match = False
+    logger.log(f"[{nheight - pheight}], [{s[1] * BUFFER4WIDTHHEIGTPERCENTAGE}]", level="INFO")
     if abs(nheight - pheight) > s[1] * BUFFER4WIDTHHEIGTPERCENTAGE:
         good_match = False
 
@@ -216,9 +220,6 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
     draw_keypoints(img2, f"{feature_detector}", kp2_full)
     draw_matches(img1, f"{feature_detector}", kp1_full, img2, kp2_full, matches)
 
-    logger.log(f"Image dimensions [{s[0]}] & [{s[1]}]", level="INFO")
-    logger.log(f"Previous width and height [{pwidth}] & [{pheight}]", level="INFO")
-    logger.log(f"New width and height [{nwidth}] & [{nheight}]", level="INFO")
     logger.log(f"Is it a good match [{good_match}]", level="INFO")
     return ntl, nbr, good_match
 
