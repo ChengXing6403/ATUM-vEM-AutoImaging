@@ -510,7 +510,7 @@ def process_next_image(image_path, img_name, output_folder, logger):
     cropped_image = image[int(bottom_right[1]):int(top_left[1]), int(top_left[0]):int(bottom_right[0])]
 
     logger.log("Drawing Cropped Image.")
-    draw_fitted_img(cropped_image, "Cropped Image", None, None, False, False, None, None)
+    draw_fitted_img(cropped_image, "Cropped Image")
 
     cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
     cv2.imwrite(cropped_path, cropped_image)
