@@ -189,26 +189,22 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
     h, w = img1.shape[:2]
 
     # Transform top-left
-    ntl_x = M[0,0]*0 + M[0,1]*h + M[0,2]
-    ntl_y = M[1,0]*0 + M[1,1]*h + M[1,2]
-    ntl = (ntl_x, ntl_y)
+    ntl = transform_point(M, (0, h))
 
     # Transform bottom-right
-    nbr_x = M[0,0]*w + M[0,1]*0 + M[0,2]
-    nbr_y = M[1,0]*w + M[1,1]*0 + M[1,2]
-    nbr = (nbr_x, nbr_y)
+    nbr = transform_point(M, (w, 0))
 
-    nheight = nbr_y - ntl_y
-    nwidth = nbr_x - ntl_x
+    nheight = nbr[1] - ntl[1]
+    nwidth = nbr[0] - ntl[0]
 
     s = img2.shape
     ptl, pbr = prev_roi
     pheight = ptl[1] - pbr[1]
     pwidth = pbr[0] - ptl[0]
     
-    if abs(ptl[0] - ntl_x) > s[0] * BUFFER4TRANSPERCENTAGE:
+    if abs(ptl[0] - ntl[0]) > s[0] * BUFFER4TRANSPERCENTAGE:
         good_match = False
-    if abs(ptl[1] - ntl_y) > s[1] * BUFFER4TRANSPERCENTAGE:
+    if abs(ptl[1] - ntl[1]) > s[1] * BUFFER4TRANSPERCENTAGE:
         good_match = False
 
     if abs(nwidth - pwidth) > s[0] * BUFFER4WIDTHHEIGTPERCENTAGE:
@@ -224,8 +220,6 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
     logger.log(f"Previous width and height [{pwidth}] & [{pheight}]", level="INFO")
     logger.log(f"New width and height [{nwidth}] & [{nheight}]", level="INFO")
     logger.log(f"Is it a good match [{good_match}]", level="INFO")
-    logger.log(f"Translation diff x [{ptl[0] - ntl_x}]", level="INFO")
-    logger.log(f"Translation diff y [{ptl[1] - ntl_y}]", level="INFO")
     return ntl, nbr, good_match
 
 # Data Management
