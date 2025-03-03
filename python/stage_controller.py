@@ -625,23 +625,6 @@ def handle_QA(image_id, iteration, logger):
 
 
 def main():
-    # if len(sys.argv) != 2:
-    #     print("Usage: script.py '<json_string>'") 
-    #     sys.exit(1)
-
-    # input_json = sys.argv[1]
-
-    # try:
-    #     data = json.loads(input_json)
-    # except json.JSONDecodeError:
-    #     print("Invalid JSON input")
-    #     sys.exit(1)
-
-    # iteration = data.get("Iteration", 0)
-    # image_id = data.get("ImageId", "")
-
-    # stage_position = data.get("StagePosition", None)  # Optional
-
     if not (len(sys.argv) == 3 or len(sys.argv) == 2): # removed 2 check
         print("Usage: script.py <image_id> <iteration>")
         sys.exit(1)
@@ -673,24 +656,23 @@ def main():
             logger.log("No image ID provided.")
 
         if iteration == 1:
+            # own_data = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement"
+            # for filename in os.listdir(own_data):
+            #     file_path = os.path.join(own_data, filename)
+            #     if filename == "logs":
+            #         continue
+            #     if os.path.isfile(file_path) or os.path.islink(file_path):
+            #         os.remove(file_path)  # Remove files and symbolic links
+            #     elif os.path.isdir(file_path):
+            #         for root, dirs, files in os.walk(file_path, topdown=False):
+            #             for name in files:
+            #                 os.remove(os.path.join(root, name))
+            #             for name in dirs:
+            #                 os.rmdir(os.path.join(root, name))
+            #         os.rmdir(file_path)  # Remove the now-empty directory
             
-            own_data = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement"
-            for filename in os.listdir(own_data):
-                file_path = os.path.join(own_data, filename)
-                if filename == "logs":
-                    continue
-                if os.path.isfile(file_path) or os.path.islink(file_path):
-                    os.remove(file_path)  # Remove files and symbolic links
-                elif os.path.isdir(file_path):
-                    for root, dirs, files in os.walk(file_path, topdown=False):
-                        for name in files:
-                            os.remove(os.path.join(root, name))
-                        for name in dirs:
-                            os.rmdir(os.path.join(root, name))
-                    os.rmdir(file_path)  # Remove the now-empty directory
-            
-            os.makedirs(overview_folder, exist_ok=True)
-            os.makedirs(output_folder, exist_ok=True)
+            # os.makedirs(overview_folder, exist_ok=True)
+            # os.makedirs(output_folder, exist_ok=True)
 
             # Second iteration: Analyze overview image and request ROI imaging
             cv2.imwrite(os.path.join(overview_folder, f"tif_{(dir_size(output_folder) // 2) + 1}.tif"), imagei)
