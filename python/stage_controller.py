@@ -105,6 +105,18 @@ def detect_and_compute_fast_brisk(img1, img2):
     kp2, des2 = brisk.compute(img2, kp2)
     return kp1, des1, kp2, des2
 
+# Shape Transformations
+
+def transform_point(matrix, point):
+    """
+    Partial affine transform with homogenous coordinates.
+    """
+    npx = matrix[0,0]*point[0] + matrix[0,1]*point[1] + matrix[0,2]
+    npy = matrix[1,0]*point[1] + matrix[1,1]*point[1] + matrix[1,2]
+
+    return (npx, npy)
+
+
 # template matching function
 
 def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
@@ -177,13 +189,13 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
     h, w = img1.shape[:2]
 
     # Transform top-left
-    ntl_x = M[0,0]*h + M[0,1]*0 + M[0,2]
-    ntl_y = M[1,0]*h + M[1,1]*0 + M[1,2]
+    ntl_x = M[0,0]*w + M[0,1]*0 + M[0,2]
+    ntl_y = M[1,0]*w + M[1,1]*0 + M[1,2]
     ntl = (ntl_x, ntl_y)
 
     # Transform bottom-right
-    nbr_x = M[0,0]*w + M[0,1]*0 + M[0,2]
-    nbr_y = M[1,0]*w + M[1,1]*0 + M[1,2]
+    nbr_x = M[0,0]*0 + M[0,1]*h + M[0,2]
+    nbr_y = M[1,0]*0 + M[1,1]*h + M[1,2]
     nbr = (nbr_x, nbr_y)
 
     nheight = nbr_y - ntl_y
