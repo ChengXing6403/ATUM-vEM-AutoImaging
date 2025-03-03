@@ -193,7 +193,7 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
     # Transform bottom-right
     nbr = transform_point(M, (w, 0))
 
-    nheight = nbr[1] - ntl[1]
+    nheight = ntl[1] - nbr[1]
     nwidth = nbr[0] - ntl[0]
 
     s = img2.shape
@@ -202,6 +202,8 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
     pwidth = pbr[0] - ptl[0]
 
     logger.log(f"[{pheight}], [{pwidth}]", level="INFO")
+    logger.log(f"[{nheight}], [{nwidth}]", level="INFO")
+    logger.log(f"[{ptl}], [{ntl}]", level="INFO")
     
     logger.log(f"[{ptl[0] - ntl[0]}], [{s[0] * BUFFER4TRANSPERCENTAGE}]", level="INFO")
     if abs(ptl[0] - ntl[0]) > s[0] * BUFFER4TRANSPERCENTAGE:
