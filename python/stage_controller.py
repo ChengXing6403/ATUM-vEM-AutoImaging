@@ -61,7 +61,10 @@ class Logger:
 def detect_and_compute_sift(img1, img2, SIFT_params = None):
     """Detect keypoints and compute descriptors using SIFT."""
     if SIFT_params is None:
-        edgeThreshold = 10, sigma = 1.6, contrastThreshold = 0.04, nOctaveLayers = 3
+        edgeThreshold = 10
+        sigma = 1.6
+        contrastThreshold = 0.04
+        nOctaveLayers = 3
     else:
         edgeThreshold = SIFT_params["edgeThreshold"] 
         sigma = SIFT_params["sigma"]
