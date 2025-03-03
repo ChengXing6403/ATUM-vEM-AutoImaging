@@ -12,6 +12,7 @@ import grpc
 import os
 import json
 import cv2
+import matplotlib.pyplot as plt
 import sys
 import time
 from datetime import datetime
@@ -176,13 +177,13 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
     h, w = img1.shape[:2]
 
     # Transform top-left
-    ntl_x = M[0,0]*0 + M[0,1]*0 + M[0,2]
-    ntl_y = M[1,0]*0 + M[1,1]*0 + M[1,2]
+    ntl_x = M[0,0]*h + M[0,1]*0 + M[0,2]
+    ntl_y = M[1,0]*h + M[1,1]*0 + M[1,2]
     ntl = (ntl_x, ntl_y)
 
     # Transform bottom-right
-    nbr_x = M[0,0]*w + M[0,1]*h + M[0,2]
-    nbr_y = M[1,0]*w + M[1,1]*h + M[1,2]
+    nbr_x = M[0,0]*w + M[0,1]*0 + M[0,2]
+    nbr_y = M[1,0]*w + M[1,1]*0 + M[1,2]
     nbr = (nbr_x, nbr_y)
 
     nheight = nbr_y - ntl_y
@@ -251,6 +252,10 @@ def draw_fitted_img(img, name, tl, br, cropped_img_flag, second_shape_flag, tl2,
 
     cv2.imshow(name, rimg)
     cv2.waitKey(0)
+
+    # plt.imshow(rimg)
+    # plt.axis("on")
+    # plt.show()
 
 
 def draw_keypoints(img, name, kp):
