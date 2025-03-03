@@ -17,6 +17,7 @@ import sys
 import time
 from datetime import datetime
 from PIL import Image
+import itertools
 import numpy as np
 from RoiIdentEllPoly import displayAcquisition_ROI
 from RoiIdentEllPoly import Normalize_Scale
@@ -57,12 +58,21 @@ class Logger:
 
 # Feature Detection functions
 
-def detect_and_compute_sift(img1, img2, edgeThreshold = 10):
+def detect_and_compute_sift(img1, img2, SIFT_params = None):
     """Detect keypoints and compute descriptors using SIFT."""
-    sift = cv2.SIFT_create(edgeThreshold=edgeThreshold, sigma = 1.6) # 0.3 min to detect features. 0.5 works nice. 1.6 is default
+    if SIFT_params is None:
+        edgeThreshold = 10, sigma = 1.6, contrastThreshold = 0.04, nOctaveLayers = 3
+    else:
+        edgeThreshold = SIFT_params["edgeThreshold"] 
+        sigma = SIFT_params["sigma"]
+        contrastThreshold = SIFT_params["contrastThreshold"]
+        nOctaveLayers = SIFT_params["nOctaveLayers"]
+    sift = cv2.SIFT_create(nOctaveLayers = nOctaveLayers, edgeThreshold=edgeThreshold, sigma = sigma, contrastThreshold=contrastThreshold)
     kp1, des1 = sift.detectAndCompute(img1, None)
     kp2, des2 = sift.detectAndCompute(img2, None)
     return kp1, des1, kp2, des2
+
+
 
 
 def detect_and_compute_orb(img1, img2):
@@ -119,7 +129,7 @@ def transform_point(matrix, point):
 
 # template matching function
 
-def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
+def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger, SIFT_params = None):
     """
     Stitches two images, img1 is the template, i.e. its already cropped
     """
@@ -132,13 +142,14 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
     kp1_full = []
     kp2_full = []
     norm_type = cv2.NORM_L2
-
+    
+    # TODO: different interpolation method?
     resize1 = cv2.resize(gray1, (0, 0), fx=scale_factor, fy=scale_factor)
     resize2 = cv2.resize(gray2, (0, 0), fx=scale_factor, fy=scale_factor)
 
     start = time.time()
     if feature_detector == "SIFT":
-        kp1, des1, kp2, des2 = detect_and_compute_sift(resize1, resize2, edgeThreshold = EDGETHRESHOLD)
+        kp1, des1, kp2, des2 = detect_and_compute_sift(resize1, resize2, SIFT_params=SIFT_params)
     elif feature_detector == "ORB":
         kp1, des1, kp2, des2 = detect_and_compute_orb(resize1, resize2)
         # ORB descriptors are binary, so NORM_HAMMING is recommended
@@ -179,9 +190,9 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger):
     dst_pts = np.float32([kp2_full[m.trainIdx].pt for m in matches]).reshape(-1, 1, 2)
     M, inliers = cv2.estimateAffinePartial2D(src_pts, dst_pts) #RANSAC is default method
     endend = time.time()
+
     logger.log(f"[{feature_detector}] Estimated affine matrix:\n{M}", level="INFO")
     logger.log(f"Feature Detection, Matching and estimating Homography took {endend - end} seconds.", level="INFO")
-
     logger.log(f"Features [{len(kp1_full)}][{len(kp2_full)}]", level="INFO")
     logger.log(f"Matches [{len(matches)}]", level="INFO")
 
@@ -240,9 +251,12 @@ def load_features(feature_file):
 # Image display functions for testing and verification
 
 def draw_fitted_img(img, name, tl = None, br = None, cropped_img_flag = False):
-    # Helper to show imgs throughout process and testing.
+    """
+    Helper to show images. Allows for specification of some rectangular box.
+    """
+    # TODO: Support other shapes.
     s = np.shape(img)
-    w = 920 # this is kinda messed up, squishes images sometimes.
+    w = 720
     rimg = cv2.resize(img, (w, int(w * (s[0] / s[1]))))
     sp = np.shape(rimg)
     if cropped_img_flag:
@@ -262,9 +276,8 @@ def draw_fitted_img(img, name, tl = None, br = None, cropped_img_flag = False):
 def draw_keypoints(img, name, kp):
     """
     Draw keypoints on an image. 
-    cv2.DRAW_MATCHES_FLAGS_DEFAULT or others can be used.
     """
-    out = cv2.drawKeypoints(img, kp, None, flags=cv2.DRAW_MATCHES_FLAGS_DEFAULT)
+    out = cv2.drawKeypoints(img, kp, None, flags=cv2.DRAW_MATCHES_FLAGS_DRAW_RICH_KEYPOINTS)
     draw_fitted_img(out, name)
 
 
@@ -474,13 +487,40 @@ def add_buffer(image, top_left, bottom_right):
 
 
 def template_matching(template, image, prev_roi, logger):
-    
-    top_left, bottom_right, good_match, translation = stitch_images(template, image, prev_roi, 1, "FAST_BRIEF", logger)
-    
-    # stitch_images(old_cropped_image, image, prev_roi, 0.75, "SIFT", logger)
-
+    """
+    Trys to match with FAST. If this doesn't work then we perform grid search to find 
+    optimal parameters for SIFT
+    """
     # TODO: changing scale can cause some error
     # TODO: Fast breif computes features with some smaller boundry
+
+    top_left, bottom_right, good_match, translation = stitch_images(template, image, prev_roi, 1, "FAST_BRIEF", logger)
+
+    tmptop_left, tmpbottom_right = top_left, bottom_right
+    # if not good_match:
+    reductions = [0.5, 0.75, 1]
+    # TODO: add blurring and contrast
+    blurring = [0, 1]
+    CLAHEf = [0, 1]
+    edgeThreshs = [1,3,5,10,15,20,40,100]
+    contrastThreshs = [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 1]
+    octaves = [1,2,3,5]
+    sigmas = [0.3, 0.5, 0.9, 1.6, 3, 6]
+    
+    for o, c, e, s, cl, bl, rs in itertools.product(octaves, contrastThreshs, edgeThreshs, sigmas, CLAHEf, blurring, reductions):
+        SIFT_params = {
+            "edgeThreshold":e,
+            "contrastThreshold":c,
+            "nOctaveLayers":o,
+            "sigma":s
+        }
+        logger.log(f"SIFT params: [{SIFT_params}], CLAHE: ", level="INFO")
+        # if cl == 1:
+        # if bl == 1:
+        top_left, bottom_right, good_match, translation = stitch_images(template, image, prev_roi, rs, "SIFT", logger)
+    
+    top_left, bottom_right = tmptop_left, tmpbottom_right
+    
     return (int(top_left[0]), int(top_left[1])), (int(bottom_right[0]), int(bottom_right[1]))
 
 
