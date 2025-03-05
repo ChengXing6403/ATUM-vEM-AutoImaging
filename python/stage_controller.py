@@ -76,8 +76,6 @@ def detect_and_compute_sift(img1, img2, SIFT_params = None):
     return kp1, des1, kp2, des2
 
 
-
-
 def detect_and_compute_orb(img1, img2):
     """Detect keypoints and compute descriptors using ORB."""
     orb = cv2.ORB_create()
@@ -92,6 +90,7 @@ def detect_and_compute_fast_brief(img1, img2):
     Also requires xfeatures2d from opencv-contrib-python.
     """
     # FAST for keypoint detection
+    # TODO: https://stackoverflow.com/questions/63651619/why-is-fast-orb-bad-at-finding-keypoints-near-the-edge-of-an-image
     fast = cv2.FastFeatureDetector_create(threshold=30, nonmaxSuppression=True)
     kp1 = fast.detect(img1, None)
     kp2 = fast.detect(img2, None)
@@ -223,6 +222,7 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger, 
     # Transform bottom-right
     nbr = transform_point(M, (w, 0))
 
+    # TODO: figure out what causes this to happen.
     if nbr[1] > ntl[1]:
         ntl, nbr = (ntl[0], nbr[1]), (nbr[0], ntl[1])
     
@@ -512,6 +512,16 @@ def add_buffer(image, top_left, bottom_right):
         bottom_right = (bottom_right[0], bottom_right[1] + buffer)
 
 
+def apply_CLAHE(img, clip_limit=2.0, tile_grid_size=(8,8)):
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=tile_grid_size)
+    return clahe.apply(gray)
+
+
+def apply_gaussian_blur(img, kernel_size=(5,5)):
+    return cv2.GaussianBlur(img, kernel_size, 0)
+
+
 def template_matching(template, image, prev_roi, logger):
     """
     Trys to match with FAST. If this doesn't work then we perform grid search to find 
@@ -524,28 +534,92 @@ def template_matching(template, image, prev_roi, logger):
 
     tmptop_left, tmpbottom_right = top_left, bottom_right
     # if not good_match:
-    reductions = [0.5, 0.75, 1]
+    reductions = [0.75]# [0.5, 0.75, 1]
     # TODO: add blurring and contrast
-    blurring = [0, 1]
-    CLAHEf = [0, 1]
-    edgeThreshs = [1,3,5,10,15,20,40,100]
-    contrastThreshs = [0.01, 0.02, 0.04, 0.08, 0.16, 0.32, 1]
-    octaves = [1,2,3,5]
-    sigmas = [0.3, 0.5, 0.9, 1.6, 3, 6]
+    edgeThreshs = [10]
+    contrastThreshs = [0.04]
+    octaves = [3]
+    sigmas = [1.6]
     
-    # for o, c, e, s, cl, bl, rs in itertools.product(octaves, contrastThreshs, edgeThreshs, sigmas, CLAHEf, blurring, reductions):
-    #     SIFT_params = {
-    #         "edgeThreshold":e,
-    #         "contrastThreshold":c,
-    #         "nOctaveLayers":o,
-    #         "sigma":s
-    #     }
-    #     logger.log(f"SIFT params: [{SIFT_params}], CLAHE: ", level="INFO")
-    #     # if cl == 1:
-    #     # if bl == 1:
-    #     top_left, bottom_right, good_match, translation = stitch_images(template, image, prev_roi, rs, "SIFT", logger)
+    for o, c, e, s, rs in itertools.product(octaves, contrastThreshs, edgeThreshs, sigmas, reductions):
+        SIFT_params = {
+            "edgeThreshold":e,
+            "contrastThreshold":c,
+            "nOctaveLayers":o,
+            "sigma":s
+        }
+        logger.log(f"Start SIFT", level="INFO")
+
+        # CLAHE
+
+        template_clahe = apply_CLAHE(template)
+        image_clahe = apply_CLAHE(image)
+        top_left, bottom_right, good_match, translation = stitch_images(template_clahe, image_clahe, prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+
+        logger.log("CLAHE", level="INFO")
+        draw_fitted_img(image, "Estimated BB_CLAHE", top_left, bottom_right, True)
+
+        ctop_left = closest_valid_point(image, top_left)
+        cbottom_right = closest_valid_point(image, bottom_right)
+
+        cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
+
+        draw_fitted_img(cropped_image, "Cropped Image_CLAHE")
+
+        jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
+
+        for item in jsons:
+            top_left, bottom_right = cordConversion_normalized_to_pixel(image, item, 0)
+
+        # BLURRING
+
+        template_blur = apply_gaussian_blur(template)
+        image_blur = apply_gaussian_blur(image)
+        top_left, bottom_right, good_match, translation = stitch_images(template_blur, image_blur, prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+
+        logger.log("BLUR", level="INFO")
+        draw_fitted_img(image, "Estimated BB_BLUR", top_left, bottom_right, True)
+
+        ctop_left = closest_valid_point(image, top_left)
+        cbottom_right = closest_valid_point(image, bottom_right)
+
+        cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
+
+        draw_fitted_img(cropped_image, "Cropped Image_BLUR")
+
+        jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
+
+        for item in jsons:
+            top_left, bottom_right = cordConversion_normalized_to_pixel(image, item, 0)
+
+        # BLUR & CLAHE
+
+        template_clahe = apply_CLAHE(template)
+        image_clahe = apply_CLAHE(image)
+        template_blur = apply_gaussian_blur(template_clahe)
+        image_blur = apply_gaussian_blur(image_clahe)
+        top_left, bottom_right, good_match, translation = stitch_images(template_blur, image_blur, prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+
+        logger.log("BLUR", level="INFO")
+        draw_fitted_img(image, "Estimated BB_BLUR", top_left, bottom_right, True)
+
+        ctop_left = closest_valid_point(image, top_left)
+        cbottom_right = closest_valid_point(image, bottom_right)
+
+        cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
+
+        draw_fitted_img(cropped_image, "Cropped Image_BLUR")
+
+        jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
+
+        for item in jsons:
+            top_left, bottom_right = cordConversion_normalized_to_pixel(image, item, 0)
+        
+
+        # NOTHING
+        top_left, bottom_right, good_match, translation = stitch_images(template, image, prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
     
-    # top_left, bottom_right = tmptop_left, tmpbottom_right
+    top_left, bottom_right = tmptop_left, tmpbottom_right
     
     return (int(top_left[0]), int(top_left[1])), (int(bottom_right[0]), int(bottom_right[1]))
 
