@@ -224,10 +224,10 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger, 
     nbr = transform_point(M, (w, 0))
 
     if nbr[1] > ntl[1]:
-        ntl, nbr[1] = (ntl[0], nbr[1]), (nbr[0], ntl[1])
+        ntl, nbr = (ntl[0], nbr[1]), (nbr[0], ntl[1])
     
     if ntl[0] > nbr[0]:
-        ntl[0], nbr[0] = (nbr[0], ntl[1]), (ntl[0], nbr[1])
+        ntl, nbr = (nbr[0], ntl[1]), (ntl[0], nbr[1])
 
     nheight = ntl[1] - nbr[1]
     nwidth = nbr[0] - ntl[0]
