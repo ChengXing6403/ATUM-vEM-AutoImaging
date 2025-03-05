@@ -205,7 +205,7 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger, 
     dst_pts = np.float32([kp2_full[m.trainIdx].pt for m in matches]).reshape(-1, 1, 2)
     M, inliers = cv2.estimateAffinePartial2D(src_pts, dst_pts) #RANSAC is default method
 
-    M, good_match = remove_reflection(M)
+    # M, good_match = remove_reflection(M)
 
     endend = time.time()
 
@@ -222,6 +222,12 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger, 
 
     # Transform bottom-right
     nbr = transform_point(M, (w, 0))
+
+    if nbr[1] > ntl[1]:
+        ntl[1], nbr[1] = nbr[1], ntl[1]
+    
+    if ntl[0] > nbr[0]:
+        ntl[0], nbr[0] = nbr[0], ntl[0]
 
     nheight = ntl[1] - nbr[1]
     nwidth = nbr[0] - ntl[0]
