@@ -32,7 +32,7 @@ BUFFERBYPIXEL = 50
 BUFFER4WIDTHHEIGTPERCENTAGE = 0.2
 BUFFER4TRANSPERCENTAGE = 0.1
 
-FOV = 50
+FOV = 100
 
 class Logger:
     def __init__(self, file_name="logfile.txt", log_dir="logs"):
@@ -230,9 +230,9 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger, 
     if abs(nheight - pheight) > s[1] * BUFFER4WIDTHHEIGTPERCENTAGE:
         good_match = False
 
-    draw_keypoints(img1, f"{feature_detector}", kp1_full)
-    draw_keypoints(img2, f"{feature_detector}", kp2_full)
-    draw_matches(img1, f"{feature_detector}", kp1_full, img2, kp2_full, matches)
+    draw_keypoints(img1, f"{feature_detector}fortemplate", kp1_full)
+    draw_keypoints(img2, f"{feature_detector}foroverview", kp2_full)
+    draw_matches(img1, f"{feature_detector}formatches", kp1_full, img2, kp2_full, matches)
 
     logger.log(f"Is it a good match [{good_match}]", level="INFO")
     return ntl, nbr, good_match, translation
@@ -626,7 +626,7 @@ def handle_first_iteration(logger):
                         "Id": "",
                         "SimpleImagingContext": {
                             "Dwell": {"Unit": "us", "Value": 4},
-                            "PixelCount": 2000
+                            "PixelCount": 4000
                         }
                     }
                 }
