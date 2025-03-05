@@ -13,6 +13,7 @@ import os
 import json
 import cv2
 import matplotlib.pyplot as plt
+from skimage.metrics import structural_similarity
 import sys
 import time
 from datetime import datetime
@@ -554,6 +555,7 @@ def template_matching(template, image, prev_roi, logger):
         }
         logger.log(f"Start SIFT", level="INFO")
 
+        cv2.destroyAllWindows() 
         # CLAHE
 
         template_clahe = apply_CLAHE(template)
@@ -665,6 +667,75 @@ def closest_valid_point(image, point):
     return point
 
 
+def identify_larger_image(img1, img2):
+    """Returns the larger image and the smaller image based on dimensions."""
+    h1, w1 = img1.shape[:2]
+    h2, w2 = img2.shape[:2]
+
+    if h1 * w1 > h2 * w2:
+        return img1, img2
+    else:
+        return img2, img1
+
+
+def crop_edges(image, crop_size=10):
+    """
+    Crop the edges of the image by a fixed amount.
+    """
+    return image[crop_size:-crop_size, crop_size:-crop_size]
+
+
+def compute_ssim_heatmap(large_image, small_image):
+    """
+    Compute SSIM at each position where the small image can slide over the large image.
+    """
+    gray_large = cv2.cvtColor(large_image, cv2.COLOR_BGR2GRAY)
+    gray_small = cv2.cvtColor(small_image, cv2.COLOR_BGR2GRAY)
+
+    h_small, w_small = gray_small.shape
+    h_large, w_large = gray_large.shape
+
+    ssim_map = np.zeros((h_large - h_small + 1, w_large - w_small + 1))
+
+    for y in range(h_large - h_small + 1):
+        for x in range(w_large - w_small + 1):
+            window = gray_large[y:y + h_small, x:x + w_small]
+            score, _ = structural_similarity(gray_small, window, full=True)
+            ssim_map[y, x] = score  # Store SSIM score at (y, x)
+
+    return ssim_map
+
+
+def plot_ssim_3d(ssim_map):
+    """
+    Plot SSIM values as a 3D surface.
+    """
+    fig = plt.figure(figsize=(10, 7))
+    ax = fig.add_subplot(111, projection='3d')
+
+    X = np.arange(ssim_map.shape[1])
+    Y = np.arange(ssim_map.shape[0])
+    X, Y = np.meshgrid(X, Y)
+
+    ax.plot_surface(X, Y, ssim_map, cmap='viridis')
+    ax.set_xlabel('X (Sliding Window Position)')
+    ax.set_ylabel('Y (Sliding Window Position)')
+    ax.set_zlabel('SSIM Score')
+    ax.set_title('SSIM Similarity Map')
+
+    plt.show()
+
+
+def compare_imgs(old, new):
+    larger, smaller = identify_larger_image(old, new)
+
+    smaller = crop_edges(smaller, crop_size=30)
+
+    ssim_hm = compute_ssim_heatmap(larger, smaller)
+
+    plot_ssim_3d(ssim_hm)
+
+
 def process_next_image(image_path, img_name, output_folder, logger):
     """Process subsequent images using SIFT stitching."""
     npz_files = sorted([f for f in os.listdir(output_folder) if f.startswith('metadata_') and f.endswith('.npz')])
@@ -692,6 +763,8 @@ def process_next_image(image_path, img_name, output_folder, logger):
     cbottom_right = closest_valid_point(image, bottom_right)
 
     cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
+
+    compare_imgs(old_cropped_image, cropped_image)
 
     logger.log(f"Drawing Cropped Image. Shape of cropped image: {cropped_image.shape}")
     draw_fitted_img(cropped_image, "Cropped Image")
