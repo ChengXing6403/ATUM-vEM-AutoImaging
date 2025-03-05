@@ -257,12 +257,12 @@ def load_features(feature_file):
 
 def draw_fitted_img(img, name, tl = None, br = None, cropped_img_flag = False):
     """
-    Helper to show images. Allows for specification of some rectangular box.
+    Helper to show images. Allows for specification of some rectangular box. Aspect ratio saved, based on 720 height
     """
     # TODO: Support other shapes.
     s = np.shape(img)
-    w = 720
-    rimg = cv2.resize(img, (w, int(w * (s[0] / s[1]))))
+    h = 720
+    rimg = cv2.resize(img, (int(h * (s[1] / s[0])), h))
     sp = np.shape(rimg)
     if cropped_img_flag:
         ntl = (int(tl[0] * (sp[0] / s[0])), int(tl[1] * (sp[1] / s[1])))
