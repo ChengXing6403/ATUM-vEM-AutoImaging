@@ -130,6 +130,18 @@ def transform_point(matrix, point):
     return (npx, npy)
 
 
+def remove_reflection(matrix):
+    """
+    Checks if determinant of non translation part of matrix is negative, since this implies reflection.
+    Also returns bool for if matrix is good match (reflection means not good match in first place)
+    """
+    det_non_translation = np.linalg.det(matrix[:, :2])
+    if det_non_translation < 0:
+        matrix[:, :2] *= -1
+        return matrix, False
+    return matrix, True
+
+
 # template matching function
 
 def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger, SIFT_params = None):
@@ -192,6 +204,9 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger, 
     src_pts = np.float32([kp1_full[m.queryIdx].pt for m in matches]).reshape(-1, 1, 2)
     dst_pts = np.float32([kp2_full[m.trainIdx].pt for m in matches]).reshape(-1, 1, 2)
     M, inliers = cv2.estimateAffinePartial2D(src_pts, dst_pts) #RANSAC is default method
+
+    M, good_match = remove_reflection(M)
+
     endend = time.time()
 
     logger.log(f"[{feature_detector}] Estimated affine matrix:\n{M}", level="INFO")
@@ -663,7 +678,7 @@ def handle_QA(image_id, iteration, logger):
     """
     Handles quality check (QA) and progressive imaging sequences.
     """
-    logger.log(f"Performing QA or progressive imaging on image {image_id} at iteration {iteration}.")
+    logger.log(f"Performing QA or progressive imaging on image.")
 
     # Placeholder for QA check
 
