@@ -219,6 +219,7 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger, 
     logger.log(f"Previous height and width: [{pheight}], [{pwidth}]", level="INFO")
     logger.log(f"Current height and width: [{nheight}], [{nwidth}]", level="INFO")
     logger.log(f"Prev vs curr top left: [{ptl}], [{ntl}]", level="INFO")
+    logger.log(f"Prev vs curr bottom right: [{pbr}], [{nbr}]", level="INFO")
     
     translation = (ptl[0] - ntl[0], ptl[1] - ntl[1])
     logger.log(f"Translation: [{translation}]", level="INFO")
@@ -465,6 +466,8 @@ def process_first_image(image_path, img_name, output_folder, logger):
 
         # keypoints, descriptors = perform_sift_ROI(image, top_left, bottom_right)
         cropped_image = image[int(bottom_right[1]):int(top_left[1]), int(top_left[0]):int(bottom_right[0])]
+
+        logger.log(f"Shape of cropped image: {cropped_image.shape}", level= "INFO")
 
         draw_fitted_img(cropped_image, "Cropped Image", None, None, False)
 
