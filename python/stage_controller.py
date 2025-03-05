@@ -575,6 +575,7 @@ def template_matching(template, image, prev_roi, logger):
         for item in jsons:
             top_left, bottom_right = cordConversion_normalized_to_pixel(image, item, 0)
 
+        cv2.destroyAllWindows() 
         # BLURRING
 
         template_blur = apply_gaussian_blur(template)
@@ -596,6 +597,7 @@ def template_matching(template, image, prev_roi, logger):
         for item in jsons:
             top_left, bottom_right = cordConversion_normalized_to_pixel(image, item, 0)
 
+        cv2.destroyAllWindows() 
         # BLUR & CLAHE
 
         template_clahe = apply_CLAHE(template)
@@ -619,9 +621,26 @@ def template_matching(template, image, prev_roi, logger):
         for item in jsons:
             top_left, bottom_right = cordConversion_normalized_to_pixel(image, item, 0)
         
-
+        cv2.destroyAllWindows() 
         # NOTHING
         top_left, bottom_right, good_match, translation = stitch_images(template, image, prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+
+        logger.log("BLUR", level="INFO")
+        draw_fitted_img(image, "Estimated BB_BLUR", top_left, bottom_right, True)
+
+        ctop_left = closest_valid_point(image, top_left)
+        cbottom_right = closest_valid_point(image, bottom_right)
+
+        cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
+
+        draw_fitted_img(cropped_image, "Cropped Image_BLUR")
+
+        jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
+
+        for item in jsons:
+            top_left, bottom_right = cordConversion_normalized_to_pixel(image, item, 0)
+        
+        cv2.destroyAllWindows() 
     
     top_left, bottom_right = tmptop_left, tmpbottom_right
     
