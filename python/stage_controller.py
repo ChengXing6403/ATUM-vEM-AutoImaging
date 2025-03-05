@@ -534,7 +534,7 @@ def template_matching(template, image, prev_roi, logger):
     # TODO: changing scale can cause some error
     # TODO: Fast breif computes features with some smaller boundry
 
-    top_left, bottom_right, good_match, translation = stitch_images(template, image, "Fast brief" prev_roi, 1, "FAST_BRIEF", logger)
+    top_left, bottom_right, good_match, translation = stitch_images(template, image, "Fast brief", prev_roi, 1, "FAST_BRIEF", logger)
 
     tmptop_left, tmpbottom_right = top_left, bottom_right
     # if not good_match:
