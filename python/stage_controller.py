@@ -150,6 +150,9 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger, 
     if not len(img1.shape) == 2:
         gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY)
         gray2 = cv2.cvtColor(img2, cv2.COLOR_BGR2GRAY)
+    else:
+        gray1 = img1
+        gray2 = img2
     good_match = True
     translation = (0, 0)
     
