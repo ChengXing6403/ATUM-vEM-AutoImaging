@@ -147,8 +147,9 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger, 
     """
     Stitches two images, img1 is the template, i.e. its already cropped
     """
-    gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY)
-    gray2 = cv2.cvtColor(img2, cv2.COLOR_BGR2GRAY)
+    if not len(img1.shape) == 2:
+        gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY)
+        gray2 = cv2.cvtColor(img2, cv2.COLOR_BGR2GRAY)
     good_match = True
     translation = (0, 0)
     
