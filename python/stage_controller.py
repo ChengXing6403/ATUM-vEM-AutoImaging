@@ -221,6 +221,7 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger, 
     logger.log(f"Prev vs curr top left: [{ptl}], [{ntl}]", level="INFO")
     logger.log(f"Prev vs curr bottom right: [{pbr}], [{nbr}]", level="INFO")
     
+    # TODO: negative numbers possible, need to calc this translation casebycase
     translation = (ptl[0] - ntl[0], ptl[1] - ntl[1])
     logger.log(f"Translation: [{translation}]", level="INFO")
 
@@ -467,8 +468,6 @@ def process_first_image(image_path, img_name, output_folder, logger):
         # keypoints, descriptors = perform_sift_ROI(image, top_left, bottom_right)
         cropped_image = image[int(bottom_right[1]):int(top_left[1]), int(top_left[0]):int(bottom_right[0])]
 
-        logger.log(f"Shape of cropped image: {cropped_image.shape}", level= "INFO")
-
         draw_fitted_img(cropped_image, "Cropped Image", None, None, False)
 
         cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
@@ -513,21 +512,39 @@ def template_matching(template, image, prev_roi, logger):
     octaves = [1,2,3,5]
     sigmas = [0.3, 0.5, 0.9, 1.6, 3, 6]
     
-    for o, c, e, s, cl, bl, rs in itertools.product(octaves, contrastThreshs, edgeThreshs, sigmas, CLAHEf, blurring, reductions):
-        SIFT_params = {
-            "edgeThreshold":e,
-            "contrastThreshold":c,
-            "nOctaveLayers":o,
-            "sigma":s
-        }
-        logger.log(f"SIFT params: [{SIFT_params}], CLAHE: ", level="INFO")
-        # if cl == 1:
-        # if bl == 1:
-        top_left, bottom_right, good_match, translation = stitch_images(template, image, prev_roi, rs, "SIFT", logger)
+    # for o, c, e, s, cl, bl, rs in itertools.product(octaves, contrastThreshs, edgeThreshs, sigmas, CLAHEf, blurring, reductions):
+    #     SIFT_params = {
+    #         "edgeThreshold":e,
+    #         "contrastThreshold":c,
+    #         "nOctaveLayers":o,
+    #         "sigma":s
+    #     }
+    #     logger.log(f"SIFT params: [{SIFT_params}], CLAHE: ", level="INFO")
+    #     # if cl == 1:
+    #     # if bl == 1:
+    #     top_left, bottom_right, good_match, translation = stitch_images(template, image, prev_roi, rs, "SIFT", logger)
     
-    top_left, bottom_right = tmptop_left, tmpbottom_right
+    # top_left, bottom_right = tmptop_left, tmpbottom_right
     
     return (int(top_left[0]), int(top_left[1])), (int(bottom_right[0]), int(bottom_right[1]))
+
+
+def closest_valid_point(image, point):
+    """
+    Find closest point to given point that is defined in image.
+    """
+    s = image.shape
+
+    if point[0] < 0:
+        point[0] = 0
+    if point[1] < 0:
+        point[1] = 0
+    if point[0] >= s[1]:
+        point[0] = s[1] - 1
+    if point[1] >= s[0]:
+        point[1] = s[0] - 1
+
+    return point
 
 
 def process_next_image(image_path, img_name, output_folder, logger):
@@ -553,9 +570,12 @@ def process_next_image(image_path, img_name, output_folder, logger):
     logger.log("Drawing Image with Matched Box.", level="INFO")
     draw_fitted_img(image, "Estimated BB", top_left, bottom_right, True)
 
-    cropped_image = image[int(bottom_right[1]):int(top_left[1]), int(top_left[0]):int(bottom_right[0])]
+    ctop_left = closest_valid_point(image, top_left)
+    cbottom_right = closest_valid_point(image, bottom_right)
 
-    logger.log("Drawing Cropped Image.")
+    cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
+
+    logger.log(f"Drawing Cropped Image. Shape of cropped image: {cropped_image.shape}")
     draw_fitted_img(cropped_image, "Cropped Image")
 
     cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
