@@ -143,7 +143,7 @@ def remove_reflection(matrix):
 
 # template matching function
 
-def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger, SIFT_params = None):
+def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, logger, SIFT_params = None):
     """
     Stitches two images, img1 is the template, i.e. its already cropped
     """
@@ -257,9 +257,9 @@ def stitch_images(img1, img2, prev_roi, scale_factor, feature_detector, logger, 
     if abs(nheight - pheight) > s[1] * BUFFER4WIDTHHEIGTPERCENTAGE:
         good_match = False
 
-    draw_keypoints(img1, f"{feature_detector}fortemplate", kp1_full)
-    draw_keypoints(img2, f"{feature_detector}foroverview", kp2_full)
-    draw_matches(img1, f"{feature_detector}formatches", kp1_full, img2, kp2_full, matches)
+    draw_keypoints(img1, f"{feature_detector}fortemplate with {name}", kp1_full)
+    draw_keypoints(img2, f"{feature_detector}foroverview with {name}", kp2_full)
+    draw_matches(img1, f"{feature_detector}formatches with {name}", kp1_full, img2, kp2_full, matches)
 
     logger.log(f"Is it a good match [{good_match}]", level="INFO")
     return ntl, nbr, good_match, translation
@@ -534,7 +534,7 @@ def template_matching(template, image, prev_roi, logger):
     # TODO: changing scale can cause some error
     # TODO: Fast breif computes features with some smaller boundry
 
-    top_left, bottom_right, good_match, translation = stitch_images(template, image, prev_roi, 1, "FAST_BRIEF", logger)
+    top_left, bottom_right, good_match, translation = stitch_images(template, image, "Fast brief" prev_roi, 1, "FAST_BRIEF", logger)
 
     tmptop_left, tmpbottom_right = top_left, bottom_right
     # if not good_match:
@@ -558,7 +558,7 @@ def template_matching(template, image, prev_roi, logger):
 
         template_clahe = apply_CLAHE(template)
         image_clahe = apply_CLAHE(image)
-        top_left, bottom_right, good_match, translation = stitch_images(template_clahe, image_clahe, prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+        top_left, bottom_right, good_match, translation = stitch_images(template_clahe, image_clahe, "siftclahe", prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
 
         logger.log("CLAHE", level="INFO")
         draw_fitted_img(image, "Estimated BB_CLAHE", top_left, bottom_right, True)
@@ -580,7 +580,7 @@ def template_matching(template, image, prev_roi, logger):
 
         template_blur = apply_gaussian_blur(template)
         image_blur = apply_gaussian_blur(image)
-        top_left, bottom_right, good_match, translation = stitch_images(template_blur, image_blur, prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+        top_left, bottom_right, good_match, translation = stitch_images(template_blur, image_blur, "siftblur", prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
 
         logger.log("BLUR", level="INFO")
         draw_fitted_img(image, "Estimated BB_BLUR", top_left, bottom_right, True)
@@ -604,17 +604,17 @@ def template_matching(template, image, prev_roi, logger):
         image_clahe = apply_CLAHE(image)
         template_blur = apply_gaussian_blur(template_clahe)
         image_blur = apply_gaussian_blur(image_clahe)
-        top_left, bottom_right, good_match, translation = stitch_images(template_blur, image_blur, prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+        top_left, bottom_right, good_match, translation = stitch_images(template_blur, image_blur, "siftblurclahe", prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
 
         logger.log("BLUR", level="INFO")
-        draw_fitted_img(image, "Estimated BB_BLUR", top_left, bottom_right, True)
+        draw_fitted_img(image, "Estimated BB_BLUR_CLAHE", top_left, bottom_right, True)
 
         ctop_left = closest_valid_point(image, top_left)
         cbottom_right = closest_valid_point(image, bottom_right)
 
         cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
-        draw_fitted_img(cropped_image, "Cropped Image_BLUR")
+        draw_fitted_img(cropped_image, "Cropped Image_BLUR_CLAHE")
 
         jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
 
@@ -623,17 +623,17 @@ def template_matching(template, image, prev_roi, logger):
         
         cv2.destroyAllWindows() 
         # NOTHING
-        top_left, bottom_right, good_match, translation = stitch_images(template, image, prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+        top_left, bottom_right, good_match, translation = stitch_images(template, image, "siftnothing", prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
 
         logger.log("BLUR", level="INFO")
-        draw_fitted_img(image, "Estimated BB_BLUR", top_left, bottom_right, True)
+        draw_fitted_img(image, "Estimated BB_N", top_left, bottom_right, True)
 
         ctop_left = closest_valid_point(image, top_left)
         cbottom_right = closest_valid_point(image, bottom_right)
 
         cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
-        draw_fitted_img(cropped_image, "Cropped Image_BLUR")
+        draw_fitted_img(cropped_image, "Cropped Image_N")
 
         jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
 
