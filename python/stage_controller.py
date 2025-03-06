@@ -763,8 +763,9 @@ def compare_imgs(old, new):
 
 
 def ssim_test(template, full_image, top_left, bottom_right):
-    ntl = (top_left[0], top_left[1] + bottom_right[1] + 3)
-    nbr = (bottom_right[0], bottom_right[1] * 2 + 3)
+    translation = bottom_right[1] - top_left[1] + 3
+    ntl = (top_left[0], top_left[1] + translation)
+    nbr = (bottom_right[0], bottom_right[1] + translation)
 
     test_region_no_feature = full_image[int(nbr[1]):int(ntl[1]), int(ntl[0]):int(nbr[0])]
 
@@ -780,7 +781,7 @@ def process_next_image(image_path, img_name, output_folder, logger):
         print("No previous metadata found.")
         return
 
-    
+
 
     prev_metadata_file = npz_files[-1]
     full_path = os.path.join(output_folder, prev_metadata_file)
