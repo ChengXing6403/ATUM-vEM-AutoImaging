@@ -165,9 +165,11 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     """
     if not len(img1.shape) == 2:
         gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY)
+    else:
+        gray1 = img1    
+    if not len(img2.shape) == 2:
         gray2 = cv2.cvtColor(img2, cv2.COLOR_BGR2GRAY)
     else:
-        gray1 = img1
         gray2 = img2
     good_match = True
     translation = (0, 0)
@@ -707,8 +709,14 @@ def compute_ssim_heatmap(large_image, small_image):
     """
     Compute SSIM at each position where the small image can slide over the large image.
     """
-    gray_large = cv2.cvtColor(large_image, cv2.COLOR_BGR2GRAY)
-    gray_small = cv2.cvtColor(small_image, cv2.COLOR_BGR2GRAY)
+    if not len(large_image.shape) == 2:
+        gray_large = cv2.cvtColor(large_image, cv2.COLOR_BGR2GRAY)
+    else:
+        gray_large = large_image
+    if not len(small_image.shape) == 2:
+        gray_small = cv2.cvtColor(small_image, cv2.COLOR_BGR2GRAY)
+    else:
+        gray_small = small_image
 
     h_small, w_small = gray_small.shape
     h_large, w_large = gray_large.shape
