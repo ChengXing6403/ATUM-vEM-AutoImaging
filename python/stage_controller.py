@@ -27,6 +27,21 @@ from RoiIdentEllPoly import Normalize_Scale
 G_CLIENT_ID = Rh.GenerateNewClientId()
 metaData = []
 
+colours = [
+    (255, 0, 0),      # Blue
+    (0, 255, 0),      # Green
+    (0, 0, 255),      # Red
+    (255, 255, 0),    # Cyan
+    (255, 0, 255),    # Magenta
+    (0, 255, 255),    # Yellow
+    (128, 0, 0),      # Dark Blue
+    (0, 128, 0),      # Dark Green
+    (0, 0, 128),      # Dark Red
+    (128, 128, 0),    # Dark Cyan
+    (128, 0, 128),    # Dark Magenta
+    (0, 128, 128)     # Dark Yellow
+]
+
 # TODO: Will be moved to GUI when ready.
 EDGETHRESHOLD = 1000
 BUFFERBYPIXEL = 50
@@ -281,7 +296,7 @@ def load_features(feature_file):
 
 # Image display functions for testing and verification
 
-def draw_fitted_img(img, name, tl = None, br = None, cropped_img_flag = False):
+def draw_image(img, name, cords = None, bounding_box_flag = False):
     """
     Helper to show images. Allows for specification of some rectangular box. Aspect ratio saved, based on 720 height
     """
@@ -290,11 +305,14 @@ def draw_fitted_img(img, name, tl = None, br = None, cropped_img_flag = False):
     h = 720
     rimg = cv2.resize(img, (int(h * (s[1] / s[0])), h))
     sp = np.shape(rimg)
-    if cropped_img_flag:
-        ntl = (int(tl[0] * (sp[0] / s[0])), int(tl[1] * (sp[1] / s[1])))
-        nbr = (int(br[0] * (sp[0] / s[0])), int(br[1] * (sp[1] / s[1])))
+    if bounding_box_flag:
+        for i, cord in enumerate(cords):
+            tl, br = cord[0], cord[1]
+            ntl = (int(tl[0] * (sp[0] / s[0])), int(tl[1] * (sp[1] / s[1])))
+            nbr = (int(br[0] * (sp[0] / s[0])), int(br[1] * (sp[1] / s[1])))
 
-        cv2.rectangle(rimg, ntl, nbr, (255, 0, 0), 2) # blue
+            colour = colours[i % 12]
+            cv2.rectangle(rimg, ntl, nbr, colour, 2) # blue
 
     cv2.imshow(name, rimg)
     cv2.waitKey(0)
@@ -309,7 +327,7 @@ def draw_keypoints(img, name, kp):
     Draw keypoints on an image. 
     """
     out = cv2.drawKeypoints(img, kp, None, flags=cv2.DRAW_MATCHES_FLAGS_DRAW_RICH_KEYPOINTS)
-    draw_fitted_img(out, name)
+    draw_image(out, name)
 
 
 def draw_matches(img1, name, kp1, img2, kp2, matches, max_matches=50):
@@ -321,7 +339,7 @@ def draw_matches(img1, name, kp1, img2, kp2, matches, max_matches=50):
     display_matches = matches[:max_matches]
     matched_out = cv2.drawMatches(img1, kp1, img2, kp2, display_matches, None,
                                   flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS)
-    draw_fitted_img(matched_out, name)
+    draw_image(matched_out, name)
 
 
 # Coordinate conversion functions pixel <-> normalized -> real
@@ -355,7 +373,7 @@ def cordConversion_normalized_to_pixel(image, item, flag):
     top_left = (top_left[0], int(s[1] - top_left[1]))
     bottom_right = (bottom_right[0], int(s[1] - bottom_right[1]))
     
-    draw_fitted_img(image, "BB converted from JSON", top_left, bottom_right, True)
+    draw_image(image, "BB converted from JSON", [(top_left, bottom_right)], True)
 
     return top_left, bottom_right
 
@@ -494,7 +512,7 @@ def process_first_image(image_path, img_name, output_folder, logger):
         # keypoints, descriptors = perform_sift_ROI(image, top_left, bottom_right)
         cropped_image = image[int(bottom_right[1]):int(top_left[1]), int(top_left[0]):int(bottom_right[0])]
 
-        draw_fitted_img(cropped_image, "Cropped Image", None, None, False)
+        draw_image(cropped_image, "Cropped Image")
 
         cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
         cv2.imwrite(cropped_path, cropped_image)
@@ -563,14 +581,14 @@ def template_matching(template, image, prev_roi, logger):
         top_left, bottom_right, good_match, translation = stitch_images(template_clahe, image_clahe, "siftclahe", prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
 
         logger.log("CLAHE", level="INFO")
-        draw_fitted_img(image, "Estimated BB_CLAHE", top_left, bottom_right, True)
+        draw_image(image, "Estimated BB_CLAHE", [(top_left, bottom_right)], True)
 
         ctop_left = closest_valid_point(image, top_left)
         cbottom_right = closest_valid_point(image, bottom_right)
 
         cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
-        draw_fitted_img(cropped_image, "Cropped Image_CLAHE")
+        draw_image(cropped_image, "Cropped Image_CLAHE")
 
         jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
 
@@ -585,14 +603,14 @@ def template_matching(template, image, prev_roi, logger):
         top_left, bottom_right, good_match, translation = stitch_images(template_blur, image_blur, "siftblur", prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
 
         logger.log("BLUR", level="INFO")
-        draw_fitted_img(image, "Estimated BB_BLUR", top_left, bottom_right, True)
+        draw_image(image, "Estimated BB_BLUR", [(top_left, bottom_right)], True)
 
         ctop_left = closest_valid_point(image, top_left)
         cbottom_right = closest_valid_point(image, bottom_right)
 
         cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
-        draw_fitted_img(cropped_image, "Cropped Image_BLUR")
+        draw_image(cropped_image, "Cropped Image_BLUR")
 
         jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
 
@@ -609,14 +627,14 @@ def template_matching(template, image, prev_roi, logger):
         top_left, bottom_right, good_match, translation = stitch_images(template_blur, image_blur, "siftblurclahe", prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
 
         logger.log("BLUR", level="INFO")
-        draw_fitted_img(image, "Estimated BB_BLUR_CLAHE", top_left, bottom_right, True)
+        draw_image(image, "Estimated BB_BLUR_CLAHE", [(top_left, bottom_right)], True)
 
         ctop_left = closest_valid_point(image, top_left)
         cbottom_right = closest_valid_point(image, bottom_right)
 
         cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
-        draw_fitted_img(cropped_image, "Cropped Image_BLUR_CLAHE")
+        draw_image(cropped_image, "Cropped Image_BLUR_CLAHE")
 
         jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
 
@@ -628,14 +646,14 @@ def template_matching(template, image, prev_roi, logger):
         top_left, bottom_right, good_match, translation = stitch_images(template, image, "siftnothing", prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
 
         logger.log("BLUR", level="INFO")
-        draw_fitted_img(image, "Estimated BB_N", top_left, bottom_right, True)
+        draw_image(image, "Estimated BB_N", [(top_left, bottom_right)], True)
 
         ctop_left = closest_valid_point(image, top_left)
         cbottom_right = closest_valid_point(image, bottom_right)
 
         cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
-        draw_fitted_img(cropped_image, "Cropped Image_N")
+        draw_image(cropped_image, "Cropped Image_N")
 
         jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
 
@@ -736,6 +754,17 @@ def compare_imgs(old, new):
     plot_ssim_3d(ssim_hm)
 
 
+def ssim_test(template, full_image, top_left, bottom_right):
+    ntl = (top_left[0], top_left[1] + bottom_right[1] + 3)
+    nbr = (bottom_right[0], bottom_right[1] * 2 + 3)
+
+    test_region_no_feature = full_image[int(nbr[1]):int(ntl[1]), int(ntl[0]):int(nbr[0])]
+
+    draw_image(full_image, "SSIM TEST", [(top_left, bottom_right), (ntl, nbr)], True)
+
+    compare_imgs(template, test_region_no_feature)
+
+
 def process_next_image(image_path, img_name, output_folder, logger):
     """Process subsequent images using SIFT stitching."""
     npz_files = sorted([f for f in os.listdir(output_folder) if f.startswith('metadata_') and f.endswith('.npz')])
@@ -757,17 +786,19 @@ def process_next_image(image_path, img_name, output_folder, logger):
         return []
 
     logger.log("Drawing Image with Matched Box.", level="INFO")
-    draw_fitted_img(image, "Estimated BB", top_left, bottom_right, True)
+    draw_image(image, "Estimated BB", [(top_left, bottom_right)], True)
 
     ctop_left = closest_valid_point(image, top_left)
     cbottom_right = closest_valid_point(image, bottom_right)
 
+    # Splice number of rows by y value of points. Splice number of columns by x value of points.
     cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
     compare_imgs(old_cropped_image, cropped_image)
+    ssim_test(old_cropped_image, image, top_left, bottom_right)
 
     logger.log(f"Drawing Cropped Image. Shape of cropped image: {cropped_image.shape}")
-    draw_fitted_img(cropped_image, "Cropped Image")
+    draw_image(cropped_image, "Cropped Image")
 
     cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
     cv2.imwrite(cropped_path, cropped_image)
@@ -858,7 +889,7 @@ def handle_QA(image_id, iteration, logger):
 
     # Placeholder for QA check
 
-    draw_fitted_img(image_id, "QA Image")
+    draw_image(image_id, "QA Image")
     is_image_good = True
 
     if is_image_good:
