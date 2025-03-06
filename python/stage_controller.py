@@ -780,6 +780,8 @@ def process_next_image(image_path, img_name, output_folder, logger):
         print("No previous metadata found.")
         return
 
+    
+
     prev_metadata_file = npz_files[-1]
     full_path = os.path.join(output_folder, prev_metadata_file)
     prev_image_path, cropped_path, prev_roi = load_features(full_path)
