@@ -598,14 +598,15 @@ def get_metrics(name, true_top_left, true_bottom_right, curr_top_left, curr_bott
 
     count = 0
     for i in dpm:
-        if point_in_box(i, true_top_left, true_bottom_right):
+        print(f"For {name}. Point {i[0]} is in {true_top_left, true_bottom_right}. Tot count = {count}")
+        if point_in_box(i[0], true_top_left, true_bottom_right):
             count += 1
     logger.log(f"True Bounding Box Matches Count : {count}")
     logger.log(f"False Bounding Box Matches Count : {len(matches) - count}")
 
     count = 0
     for i in dpm:
-        if point_in_box(i, curr_top_left, curr_bottom_right):
+        if point_in_box(i[0], curr_top_left, curr_bottom_right):
             count += 1
     logger.log(f"Current Bounding Box Matches Count : {count}")
 
@@ -624,7 +625,7 @@ def template_matching(template, image, prev_roi, logger):
     truetop_left, truebottom_right = top_left, bottom_right
     get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
     draw_image(image, f"True Bounding Box Based on {name}", [(truetop_left, truebottom_right)], True)
-    cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
+    cropped_image = image[int(truebottom_right[1]):int(truetop_left[1]), int(truetop_left[0]):int(truebottom_right[0])]
     draw_image(cropped_image, f"True Cropped Image for {name}")
 
     logger.log(f"Start FASTB", level="INFO")
