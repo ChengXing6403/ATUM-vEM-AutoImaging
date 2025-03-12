@@ -207,7 +207,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     end = time.time()
     logger.log(f"Feature Detection took {end - start} seconds.", level="INFO")
 
-    logger.log(f"{des1.size} and {des2.size}")
+    logger.log(f"Number of descriptors in template: {des1.size} and in overview: {des2.size}")
     if des1 is None or des2 is None:
         if (des1 is None and des2 is None):
             logger.log("No descriptors found either image.", level="BUG")
@@ -226,10 +226,22 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     data["Template Key Points"] = kp1_full
     data["Overview Key Points"] = kp2_full
 
-    # Find matches between descriptors
-    bf = cv2.BFMatcher(norm_type, crossCheck=True)
-    matches = bf.match(des1, des2)
-    matches = sorted(matches, key=lambda x: x.distance)
+    # Checks for max for brute force matcher
+    if len(kp1_full) > 2 **18:
+        logger.log("Using flann based matcher")
+        FLANN_INDEX_KDTREE = 1
+        index_params = dict(algorithm = FLANN_INDEX_KDTREE, trees = 5)
+        search_params = dict(checks=50)   # or pass empty dictionary
+        
+        flann = cv2.FlannBasedMatcher(index_params,search_params)
+        
+        matches = flann.knnMatch(des1,des2,k=2)
+    else:
+        logger.log("Using BF matcher")
+        # Find matches between descriptors
+        bf = cv2.BFMatcher(norm_type, crossCheck=True)
+        matches = bf.match(des1, des2)
+        matches = sorted(matches, key=lambda x: x.distance)
 
     data["Matches"] = matches
 
@@ -599,7 +611,7 @@ def get_metrics(name, true_top_left, true_bottom_right, curr_top_left, curr_bott
 
     count = 0
     for i in dpm:
-        print(f"For {name}. Point {i[0]} is in {true_top_left, true_bottom_right}. Tot count = {count}")
+        # print(f"For {name}. Point {i[0]} is in {true_top_left, true_bottom_right}. Tot count = {count}")
         if point_in_box(i[0], true_top_left, true_bottom_right):
             count += 1
     logger.log(f"True Bounding Box Matches Count : {count}")
