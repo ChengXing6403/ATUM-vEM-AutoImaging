@@ -226,8 +226,8 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     data["Template Key Points"] = kp1_full
     data["Overview Key Points"] = kp2_full
 
-    des1 = np.float32(des1)
-    des2 = np.float32(des2)
+    # des1 = np.float32(des1)
+    # des2 = np.float32(des2)
 
     # Checks for max for brute force matcher
     if len(kp2_full) > 2 **18:
