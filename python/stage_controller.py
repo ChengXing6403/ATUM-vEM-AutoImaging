@@ -207,10 +207,10 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     end = time.time()
     logger.log(f"Feature Detection took {end - start} seconds.", level="INFO")
 
-    if des1 is None or des2 is None:
-        if des1 is None and des2 is None:
+    if des1 is None or des2 is None or des1.empty() or des2.empty():
+        if (des1 is None and des2 is None) or (des1.empty() and des2.empty()):
             logger.log("No descriptors found either image.", level="BUG")
-        elif des1 is None:
+        elif des1 is None or des1.empty():
             logger.log("No descriptors found first image.", level="BUG")
         else:
             logger.log("No descriptors found second image.", level="BUG")
