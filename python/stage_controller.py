@@ -289,9 +289,9 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
 
 # Data Management
 
-def save_features(image_path, cropped_path, roi, out_of_bounds, feature_file):
+def save_features(image_path, cropped_path, roi, feature_file):
     # Save arrays in a single npz file (fastest for large arrays)
-    np.savez(feature_file, cropped_path=cropped_path, roi=roi, out_of_bounds=out_of_bounds, image_path=image_path)
+    np.savez(feature_file, cropped_path=cropped_path, roi=roi, image_path=image_path)
 
 
 def load_features(feature_file):
@@ -299,8 +299,8 @@ def load_features(feature_file):
     roi = data['roi']
     cropped_path = data['cropped_path']
     image_path = data['image_path'].item()
-    out_of_bounds = data['out_of_bounds']
-    return image_path, cropped_path, roi, out_of_bounds
+    # out_of_bounds = data['out_of_bounds']
+    return image_path, cropped_path, roi #, out_of_bounds
 
 # Image display functions for testing and verification
 
@@ -597,8 +597,8 @@ def template_matching(template, image, prev_roi, logger):
         logger.log("CLAHE", level="INFO")
         draw_image(image, "Estimated BB_CLAHE", [(top_left, bottom_right)], True)
 
-        ctop_left, _ = closest_valid_point(image, top_left)
-        cbottom_right, _ = closest_valid_point(image, bottom_right)
+        ctop_left = closest_valid_point(image, top_left)
+        cbottom_right = closest_valid_point(image, bottom_right)
 
         cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
@@ -619,8 +619,8 @@ def template_matching(template, image, prev_roi, logger):
         logger.log("BLUR", level="INFO")
         draw_image(image, "Estimated BB_BLUR", [(top_left, bottom_right)], True)
 
-        ctop_left, _ = closest_valid_point(image, top_left)
-        cbottom_right, _ = closest_valid_point(image, bottom_right)
+        ctop_left = closest_valid_point(image, top_left)
+        cbottom_right = closest_valid_point(image, bottom_right)
 
         cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
@@ -643,8 +643,8 @@ def template_matching(template, image, prev_roi, logger):
         logger.log("BLUR", level="INFO")
         draw_image(image, "Estimated BB_BLUR_CLAHE", [(top_left, bottom_right)], True)
 
-        ctop_left, _ = closest_valid_point(image, top_left)
-        cbottom_right, _ = closest_valid_point(image, bottom_right)
+        ctop_left = closest_valid_point(image, top_left)
+        cbottom_right = closest_valid_point(image, bottom_right)
 
         cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
@@ -662,8 +662,8 @@ def template_matching(template, image, prev_roi, logger):
         logger.log("BLUR", level="INFO")
         draw_image(image, "Estimated BB_N", [(top_left, bottom_right)], True)
 
-        ctop_left, _ = closest_valid_point(image, top_left)
-        cbottom_right, _ = closest_valid_point(image, bottom_right)
+        ctop_left = closest_valid_point(image, top_left)
+        cbottom_right = closest_valid_point(image, bottom_right)
 
         cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
@@ -702,7 +702,7 @@ def closest_valid_point(image, point):
         point = (point[0], s[0] - 1)
         out_of_bounds = True
 
-    return point, out_of_bounds
+    return point
 
 
 def identify_larger_image(img1, img2):
@@ -810,7 +810,7 @@ def process_next_image(image_path, img_name, output_folder, logger):
 
     prev_metadata_file = npz_files[-1]
     full_path = os.path.join(output_folder, prev_metadata_file)
-    prev_image_path, cropped_path, prev_roi, prev_out_of_bounds = load_features(full_path)
+    prev_image_path, cropped_path, prev_roi = load_features(full_path)
 
     old_cropped_image = cv2.imread(str(cropped_path))
     image = cv2.imread(str(image_path))
@@ -824,8 +824,8 @@ def process_next_image(image_path, img_name, output_folder, logger):
     logger.log("Drawing Image with Matched Box.", level="INFO")
     draw_image(image, "Estimated BB", [(top_left, bottom_right)], True)
 
-    ctop_left, out_of_bounds = closest_valid_point(image, top_left)
-    cbottom_right, out_of_bounds = closest_valid_point(image, bottom_right)
+    ctop_left = closest_valid_point(image, top_left)
+    cbottom_right = closest_valid_point(image, bottom_right)
 
     # Splice number of rows by y value of points. Splice number of columns by x value of points.
     cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
@@ -838,7 +838,7 @@ def process_next_image(image_path, img_name, output_folder, logger):
 
     cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
     cv2.imwrite(cropped_path, cropped_image)
-    save_features(image_path, cropped_path, (top_left, bottom_right), out_of_bounds, os.path.join(output_folder, f"metadata_{img_name}"))
+    save_features(image_path, cropped_path, (top_left, bottom_right), os.path.join(output_folder, f"metadata_{img_name}"))
 
     logger.log("Drawing Image with Matched Box Double Check after conversions.", level="INFO")
     jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
