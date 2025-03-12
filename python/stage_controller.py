@@ -634,7 +634,7 @@ def template_matching(template, image, prev_roi, logger):
     template_clahe = apply_CLAHE(template)
     image_clahe = apply_CLAHE(image)
     name = "FASTB CLAHE"
-    top_left, bottom_right, good_match, translation, data = stitch_images(template_clahe, image_clahe, name, prev_roi, 1, "FAST_BRIEF", logger, SIFT_params=SIFT_params)
+    top_left, bottom_right, good_match, translation, data = stitch_images(template_clahe, image_clahe, name, prev_roi, 1, "FAST_BRIEF", logger)
     get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
 
     logger.log("CLAHE", level="INFO")
@@ -658,7 +658,7 @@ def template_matching(template, image, prev_roi, logger):
     template_blur = apply_gaussian_blur(template)
     image_blur = apply_gaussian_blur(image)
     name = "FASTB BLUR"
-    top_left, bottom_right, good_match, translation, data = stitch_images(template_blur, image_blur, name, prev_roi, 1, "FAST_BRIEF", logger, SIFT_params=SIFT_params)
+    top_left, bottom_right, good_match, translation, data = stitch_images(template_blur, image_blur, name, prev_roi, 1, "FAST_BRIEF", logger)
     get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
 
     logger.log("BLUR", level="INFO")
@@ -684,7 +684,7 @@ def template_matching(template, image, prev_roi, logger):
     template_blur = apply_gaussian_blur(template_clahe)
     image_blur = apply_gaussian_blur(image_clahe)
     name = "FASTB CLAHE THEN BLUR"
-    top_left, bottom_right, good_match, translation, data = stitch_images(template_blur, image_blur, name, prev_roi, 1, "FAST_BRIEF", logger, SIFT_params=SIFT_params)
+    top_left, bottom_right, good_match, translation, data = stitch_images(template_blur, image_blur, name, prev_roi, 1, "FAST_BRIEF", logger)
     get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
 
     logger.log("BLUR", level="INFO")
@@ -709,7 +709,7 @@ def template_matching(template, image, prev_roi, logger):
     template_clahe = apply_CLAHE(template)
     image_clahe = apply_CLAHE(image)
     name = "FASTB BLUR THEN CLAHE"
-    top_left, bottom_right, good_match, translation, data = stitch_images(template_blur, image_blur, name, prev_roi, 1, "FAST_BRIEF", logger, SIFT_params=SIFT_params)
+    top_left, bottom_right, good_match, translation, data = stitch_images(template_blur, image_blur, name, prev_roi, 1, "FAST_BRIEF", logger)
     get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
 
     logger.log("BLUR", level="INFO")
