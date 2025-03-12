@@ -226,11 +226,17 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     data["Template Key Points"] = kp1_full
     data["Overview Key Points"] = kp2_full
 
+    des1 = np.float32(des1)
+    des2 = np.float32(des2)
+
     # Checks for max for brute force matcher
-    if len(kp1_full) > 2 **18:
+    if len(kp2_full) > 2 **18:
         logger.log("Using flann based matcher")
         FLANN_INDEX_KDTREE = 1
-        index_params = dict(algorithm = FLANN_INDEX_KDTREE, trees = 5)
+        if feature_detector == "SIFT":
+            index_params = dict(algorithm = FLANN_INDEX_KDTREE, trees = 5)
+        else:
+            index_params = dict(algorithm = 6, table_number = 6, key_size = 12, multi_probe_level = 1)
         search_params = dict(checks=50)   # or pass empty dictionary
         
         flann = cv2.FlannBasedMatcher(index_params,search_params)
