@@ -166,6 +166,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     """
     Stitches two images, img1 is the template, i.e. its already cropped
     """
+    data = {}
     if not len(img1.shape) == 2:
         gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY)
     else:
@@ -185,6 +186,8 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     # TODO: different interpolation method?
     resize1 = cv2.resize(gray1, (0, 0), fx=scale_factor, fy=scale_factor)
     resize2 = cv2.resize(gray2, (0, 0), fx=scale_factor, fy=scale_factor)
+
+    data["Feature Detector"] = feature_detector
 
     start = time.time()
     if feature_detector == "SIFT":
@@ -219,15 +222,24 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     for kp in kp2:
         kp2_full.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
 
+    data["Template Key Points"] = kp1_full
+    data["Overview Key Points"] = kp2_full
+
     # Find matches between descriptors
     bf = cv2.BFMatcher(norm_type, crossCheck=True)
     matches = bf.match(des1, des2)
     matches = sorted(matches, key=lambda x: x.distance)
 
+    data["Matches"] = matches
+
     # Extract locations of matched keypoints & Compute the affine transformation matrix (translation only)
     src_pts = np.float32([kp1_full[m.queryIdx].pt for m in matches]).reshape(-1, 1, 2)
     dst_pts = np.float32([kp2_full[m.trainIdx].pt for m in matches]).reshape(-1, 1, 2)
     M, inliers = cv2.estimateAffinePartial2D(src_pts, dst_pts) #RANSAC is default method
+
+    data["Source Points for Matches"] = dst_pts
+    data["Destination Points for Matches"] = dst_pts
+    data["Inliers"] = inliers
 
     # M, good_match = remove_reflection(M)
 
@@ -285,7 +297,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     draw_matches(img1, f"{feature_detector}formatches with {name}", kp1_full, img2, kp2_full, matches)
 
     logger.log(f"Is it a good match [{good_match}]", level="INFO")
-    return ntl, nbr, good_match, translation
+    return ntl, nbr, good_match, translation, data
 
 # Data Management
 
@@ -358,7 +370,12 @@ def draw_matches(img1, name, kp1, img2, kp2, matches, max_matches=50):
 # Coordinate conversion functions pixel <-> normalized -> real
 # TODO: Types here dont really make sense. some are just geometry conversion but some of this converts much more
 
-def cordConversion_normalized_to_pixel(image, item, flag):
+def cordConversion_normalized_to_pixel(image, item):
+    """
+    Converts normalized rectangle coordinates into pixels coordinates and formats them into complete strucutre.
+
+    FOV saved as global, takes only the shapes and nothing else. (only supports one shape for now)
+    """ 
     # Only supports rectangles
     if 'Rectangle' not in item:
         # If not a rectangle, ignore and continue
@@ -386,7 +403,7 @@ def cordConversion_normalized_to_pixel(image, item, flag):
     top_left = (top_left[0], int(s[1] - top_left[1]))
     bottom_right = (bottom_right[0], int(s[1] - bottom_right[1]))
     
-    draw_image(image, "BB converted from JSON", [(top_left, bottom_right)], True)
+    # draw_image(image, "BB converted from JSON", [(top_left, bottom_right)], True)
 
     return top_left, bottom_right
 
@@ -518,7 +535,7 @@ def process_first_image(image_path, img_name, output_folder, logger):
     # handles rectangle without rotation, only handles one. error chec that
     for item in tmp_json:
         # Check if the current dictionary has a 'Rectangle' key
-        top_left, bottom_right = cordConversion_normalized_to_pixel(image, item, 1)
+        top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
         if top_left is None:
             continue
 
@@ -559,6 +576,40 @@ def apply_gaussian_blur(img, kernel_size=(5,5)):
     return cv2.GaussianBlur(img, kernel_size, 0)
 
 
+def point_in_box(point, tl, br):
+    if point[0] >= tl[0] and point[1] >= tl[1] and point[0] <= br[0] and point[1] <= br[1]:
+        return True
+    return False
+
+
+def get_metrics(name, true_top_left, true_bottom_right, curr_top_left, curr_bottom_right, data, logger):
+    detector = data["Feature Detector"]
+    template_kp = data["Template Key Points"]
+    overview_kp = data["Overview Key Points"]
+    matches = data["Matches"]
+    spm = data["Source Points for Matches"]
+    dpm = data["Destination Points for Matches"]
+    inliers = data["Inliers"]
+    
+    logger.log(f"Metrics for {name}: ")
+    logger.log(f"Number of Key Points in Template: {len(template_kp)}")
+    logger.log(f"Number of Key Points in Overview: {len(overview_kp)}")
+    logger.log(f"Number of Matches: {len(matches)}")
+
+    count = 0
+    for i in dpm:
+        if point_in_box(i, true_top_left, true_bottom_right):
+            count += 1
+    logger.log(f"True Bounding Box Matches Count : {count}")
+    logger.log(f"False Bounding Box Matches Count : {len(matches) - count}")
+
+    count = 0
+    for i in dpm:
+        if point_in_box(i, curr_top_left, curr_bottom_right):
+            count += 1
+    logger.log(f"Current Bounding Box Matches Count : {count}")
+
+
 def template_matching(template, image, prev_roi, logger):
     """
     Trys to match with FAST. If this doesn't work then we perform grid search to find 
@@ -566,10 +617,117 @@ def template_matching(template, image, prev_roi, logger):
     """
     # TODO: changing scale can cause some error
     # TODO: Fast breif computes features with some smaller boundry
+    name = "FASTB OG"
+    top_left, bottom_right, good_match, translation, data = stitch_images(template, image, name, prev_roi, 1, "FAST_BRIEF", logger)
+    
+    # Assume the FAST match is correct, in bounds. This is to create metrics
+    truetop_left, truebottom_right = top_left, bottom_right
+    get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
+    draw_image(image, f"True Bounding Box Based on {name}", [(truetop_left, truebottom_right)], True)
+    cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
+    draw_image(cropped_image, f"True Cropped Image for {name}")
 
-    top_left, bottom_right, good_match, translation = stitch_images(template, image, "Fast brief", prev_roi, 1, "FAST_BRIEF", logger)
+    logger.log(f"Start FASTB", level="INFO")
+    cv2.destroyAllWindows() 
+    # CLAHE
+    template_clahe = apply_CLAHE(template)
+    image_clahe = apply_CLAHE(image)
+    name = "FASTB CLAHE"
+    top_left, bottom_right, good_match, translation, data = stitch_images(template_clahe, image_clahe, name, prev_roi, rs, "FAST_BRIEF", logger, SIFT_params=SIFT_params)
+    get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
 
-    tmptop_left, tmpbottom_right = top_left, bottom_right
+    logger.log("CLAHE", level="INFO")
+    draw_image(image, f"Estimated BB for {name}", [(top_left, bottom_right)], True)
+
+    ctop_left = closest_valid_point(image, top_left)
+    cbottom_right = closest_valid_point(image, bottom_right)
+
+    cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
+
+    draw_image(cropped_image, f"Cropped Image for {name}")
+
+    jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
+
+    for item in jsons:
+        top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
+
+    cv2.destroyAllWindows() 
+    # BLURRING
+
+    template_blur = apply_gaussian_blur(template)
+    image_blur = apply_gaussian_blur(image)
+    name = "FASTB BLUR"
+    top_left, bottom_right, good_match, translation, data = stitch_images(template_blur, image_blur, name, prev_roi, rs, "FAST_BRIEF", logger, SIFT_params=SIFT_params)
+    get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
+
+    logger.log("BLUR", level="INFO")
+    draw_image(image, f"Estimated BB for {name}", [(top_left, bottom_right)], True)
+
+    ctop_left = closest_valid_point(image, top_left)
+    cbottom_right = closest_valid_point(image, bottom_right)
+
+    cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
+
+    draw_image(cropped_image, f"Cropped Image for {name}")
+
+    jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
+
+    for item in jsons:
+        top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
+
+    cv2.destroyAllWindows() 
+    # CLAHE Then Blur
+
+    template_clahe = apply_CLAHE(template)
+    image_clahe = apply_CLAHE(image)
+    template_blur = apply_gaussian_blur(template_clahe)
+    image_blur = apply_gaussian_blur(image_clahe)
+    name = "FASTB CLAHE THEN BLUR"
+    top_left, bottom_right, good_match, translation, data = stitch_images(template_blur, image_blur, name, prev_roi, rs, "FAST_BRIEF", logger, SIFT_params=SIFT_params)
+    get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
+
+    logger.log("BLUR", level="INFO")
+    draw_image(image, f"Estimated BB for {name}", [(top_left, bottom_right)], True)
+
+    ctop_left = closest_valid_point(image, top_left)
+    cbottom_right = closest_valid_point(image, bottom_right)
+
+    cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
+
+    draw_image(cropped_image, f"Cropped Image for {name}")
+
+    jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
+
+    for item in jsons:
+        top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
+
+    cv2.destroyAllWindows() 
+    # BLUR & CLAHE
+    template_blur = apply_gaussian_blur(template_clahe)
+    image_blur = apply_gaussian_blur(image_clahe)
+    template_clahe = apply_CLAHE(template)
+    image_clahe = apply_CLAHE(image)
+    name = "FASTB BLUR THEN CLAHE"
+    top_left, bottom_right, good_match, translation, data = stitch_images(template_blur, image_blur, name, prev_roi, rs, "FAST_BRIEF", logger, SIFT_params=SIFT_params)
+    get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
+
+    logger.log("BLUR", level="INFO")
+    draw_image(image, f"Estimated BB for {name}", [(top_left, bottom_right)], True)
+
+    ctop_left = closest_valid_point(image, top_left)
+    cbottom_right = closest_valid_point(image, bottom_right)
+
+    cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
+
+    draw_image(cropped_image, f"Cropped Image for {name}")
+
+    jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
+
+    for item in jsons:
+        top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
+    
+    cv2.destroyAllWindows() 
+
     # if not good_match:
     reductions = [0.75]# [0.5, 0.75, 1]
     # TODO: add blurring and contrast
@@ -586,97 +744,128 @@ def template_matching(template, image, prev_roi, logger):
             "sigma":s
         }
         logger.log(f"Start SIFT", level="INFO")
-
         cv2.destroyAllWindows() 
         # CLAHE
-
         template_clahe = apply_CLAHE(template)
         image_clahe = apply_CLAHE(image)
-        top_left, bottom_right, good_match, translation = stitch_images(template_clahe, image_clahe, "siftclahe", prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+        name  = "SIFT CLAHE"
+        top_left, bottom_right, good_match, translation, data = stitch_images(template_clahe, image_clahe, name, prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+        get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
 
         logger.log("CLAHE", level="INFO")
-        draw_image(image, "Estimated BB_CLAHE", [(top_left, bottom_right)], True)
+        draw_image(image, f"Estimated BB for {name}", [(top_left, bottom_right)], True)
 
         ctop_left = closest_valid_point(image, top_left)
         cbottom_right = closest_valid_point(image, bottom_right)
 
         cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
-        draw_image(cropped_image, "Cropped Image_CLAHE")
+        draw_image(cropped_image, f"Cropped Image for {name}")
 
         jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
 
         for item in jsons:
-            top_left, bottom_right = cordConversion_normalized_to_pixel(image, item, 0)
+            top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
 
         cv2.destroyAllWindows() 
         # BLURRING
 
         template_blur = apply_gaussian_blur(template)
         image_blur = apply_gaussian_blur(image)
-        top_left, bottom_right, good_match, translation = stitch_images(template_blur, image_blur, "siftblur", prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+        name = "SIFT BLUR"
+        top_left, bottom_right, good_match, translation, data = stitch_images(template_blur, image_blur, name, prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+        get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
 
         logger.log("BLUR", level="INFO")
-        draw_image(image, "Estimated BB_BLUR", [(top_left, bottom_right)], True)
+        draw_image(image, f"Estimated BB for {name}", [(top_left, bottom_right)], True)
 
         ctop_left = closest_valid_point(image, top_left)
         cbottom_right = closest_valid_point(image, bottom_right)
 
         cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
-        draw_image(cropped_image, "Cropped Image_BLUR")
+        draw_image(cropped_image, f"Cropped Image for {name}")
 
         jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
 
         for item in jsons:
-            top_left, bottom_right = cordConversion_normalized_to_pixel(image, item, 0)
+            top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
 
         cv2.destroyAllWindows() 
-        # BLUR & CLAHE
+        # CLAHE Then Blur
 
         template_clahe = apply_CLAHE(template)
         image_clahe = apply_CLAHE(image)
         template_blur = apply_gaussian_blur(template_clahe)
         image_blur = apply_gaussian_blur(image_clahe)
-        top_left, bottom_right, good_match, translation = stitch_images(template_blur, image_blur, "siftblurclahe", prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+        name = "SIFTCLAHE THEN BLUR"
+        top_left, bottom_right, good_match, translation, data = stitch_images(template_blur, image_blur, name, prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+        get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
 
         logger.log("BLUR", level="INFO")
-        draw_image(image, "Estimated BB_BLUR_CLAHE", [(top_left, bottom_right)], True)
+        draw_image(image, f"Estimated BB for {name}", [(top_left, bottom_right)], True)
 
         ctop_left = closest_valid_point(image, top_left)
         cbottom_right = closest_valid_point(image, bottom_right)
 
         cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
-        draw_image(cropped_image, "Cropped Image_BLUR_CLAHE")
+        draw_image(cropped_image, f"Cropped Image for {name}")
 
         jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
 
         for item in jsons:
-            top_left, bottom_right = cordConversion_normalized_to_pixel(image, item, 0)
+            top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
+
+        cv2.destroyAllWindows() 
+        # BLUR & CLAHE
+        template_blur = apply_gaussian_blur(template_clahe)
+        image_blur = apply_gaussian_blur(image_clahe)
+        template_clahe = apply_CLAHE(template)
+        image_clahe = apply_CLAHE(image)
+        name = "SIFT BLUR THEN CLAHE"
+        top_left, bottom_right, good_match, translation, data = stitch_images(template_blur, image_blur, name, prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+        get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
+
+        logger.log("BLUR", level="INFO")
+        draw_image(image, f"Estimated BB for {name}", [(top_left, bottom_right)], True)
+
+        ctop_left = closest_valid_point(image, top_left)
+        cbottom_right = closest_valid_point(image, bottom_right)
+
+        cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
+
+        draw_image(cropped_image, f"Cropped Image for {name}")
+
+        jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
+
+        for item in jsons:
+            top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
         
         cv2.destroyAllWindows() 
         # NOTHING
-        top_left, bottom_right, good_match, translation = stitch_images(template, image, "siftnothing", prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+        name = "SIFT OG"
+        top_left, bottom_right, good_match, translation, data = stitch_images(template, image, name, prev_roi, rs, "SIFT", logger, SIFT_params=SIFT_params)
+        get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
 
         logger.log("BLUR", level="INFO")
-        draw_image(image, "Estimated BB_N", [(top_left, bottom_right)], True)
+        draw_image(image, f"Estimated BB for {name}", [(top_left, bottom_right)], True)
 
         ctop_left = closest_valid_point(image, top_left)
         cbottom_right = closest_valid_point(image, bottom_right)
 
         cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
-        draw_image(cropped_image, "Cropped Image_N")
+        draw_image(cropped_image, f"Cropped Image for {name}")
 
         jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
 
         for item in jsons:
-            top_left, bottom_right = cordConversion_normalized_to_pixel(image, item, 0)
+            top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
         
         cv2.destroyAllWindows() 
     
-    top_left, bottom_right = tmptop_left, tmpbottom_right
+    top_left, bottom_right = truetop_left, truebottom_right
     
     return (int(top_left[0]), int(top_left[1])), (int(bottom_right[0]), int(bottom_right[1]))
 
@@ -844,7 +1033,7 @@ def process_next_image(image_path, img_name, output_folder, logger):
     jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
 
     for item in jsons:
-        top_left, bottom_right = cordConversion_normalized_to_pixel(image, item, 0)
+        top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
 
     return jsons
 
