@@ -577,7 +577,7 @@ def apply_gaussian_blur(img, kernel_size=(5,5)):
 
 
 def point_in_box(point, tl, br):
-    if point[0] >= tl[0] and point[1] >= tl[1] and point[0] <= br[0] and point[1] <= br[1]:
+    if point[0] >= tl[0] and point[1] <= tl[1] and point[0] <= br[0] and point[1] >= br[1]:
         return True
     return False
 
