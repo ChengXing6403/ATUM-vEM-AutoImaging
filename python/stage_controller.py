@@ -230,24 +230,29 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     # des2 = np.float32(des2)
 
     # Checks for max for brute force matcher
-    if len(kp2_full) > 2 **18:
-        logger.log("Using flann based matcher")
-        FLANN_INDEX_KDTREE = 1
-        if feature_detector == "SIFT":
-            index_params = dict(algorithm = FLANN_INDEX_KDTREE, trees = 5)
-        else:
-            index_params = dict(algorithm = 6, table_number = 6, key_size = 12, multi_probe_level = 1)
-        search_params = dict(checks=50)   # or pass empty dictionary
+    # if len(kp2_full) > 2 **18:
+    #     logger.log("Using flann based matcher")
+    #     FLANN_INDEX_KDTREE = 1
+    #     if feature_detector == "SIFT":
+    #         index_params = dict(algorithm = FLANN_INDEX_KDTREE, trees = 5)
+    #     else:
+    #         index_params = dict(algorithm = 6, table_number = 6, key_size = 12, multi_probe_level = 1)
+    #     search_params = dict(checks=50)   # or pass empty dictionary
         
-        flann = cv2.FlannBasedMatcher(index_params,search_params)
+    #     flann = cv2.FlannBasedMatcher(index_params,search_params)
         
-        matches = flann.knnMatch(des1,des2,k=2)
-    else:
-        logger.log("Using BF matcher")
-        # Find matches between descriptors
-        bf = cv2.BFMatcher(norm_type, crossCheck=True)
-        matches = bf.match(des1, des2)
-        matches = sorted(matches, key=lambda x: x.distance)
+    #     matches = flann.knnMatch(des1,des2,k=2)
+    # else:
+
+    # TODO: implement FLANN based matcher, or 
+    if len(des2) > 2 ** 18:
+        des2 = des2[: 2 ** 18 - 10]
+
+    logger.log("Using BF matcher")
+    # Find matches between descriptors
+    bf = cv2.BFMatcher(norm_type, crossCheck=True)
+    matches = bf.match(des1, des2)
+    matches = sorted(matches, key=lambda x: x.distance)
 
     data["Matches"] = matches
 
@@ -569,7 +574,7 @@ def process_first_image(image_path, img_name, output_folder, logger):
         cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
         cv2.imwrite(cropped_path, cropped_image)
         # Assumes user does not select out of bounds region for first image
-        save_features(image_path, cropped_path, (top_left, bottom_right), False, os.path.join(output_folder, f"metadata_{img_name}"))
+        save_features(image_path, cropped_path, (top_left, bottom_right), os.path.join(output_folder, f"metadata_{img_name}"))
     
     return tmp_json
 
@@ -1042,8 +1047,8 @@ def process_next_image(image_path, img_name, output_folder, logger):
     # Splice number of rows by y value of points. Splice number of columns by x value of points.
     cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
-    compare_imgs(old_cropped_image, cropped_image)
-    ssim_test(old_cropped_image, image, top_left, bottom_right)
+    # compare_imgs(old_cropped_image, cropped_image)
+    # ssim_test(old_cropped_image, image, top_left, bottom_right)
 
     logger.log(f"Drawing Cropped Image. Shape of cropped image: {cropped_image.shape}")
     draw_image(cropped_image, "Cropped Image")
@@ -1122,6 +1127,9 @@ def handle_first_iteration(logger):
                             "PixelCount": 4000
                         }
                     }
+                },
+                "BeamTuningSettings": {
+                    "AfasMode" : "None",
                 }
             }
         }
