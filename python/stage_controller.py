@@ -1144,6 +1144,8 @@ def main():
 
         elif iteration == 2:
             # Further iterations: Perform QA or progressive imaging. Assume first image is in focus
+            overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
+            
             good_image_flag = handle_QA(imagei, logger)
             if good_image_flag:
                 logger.log("Allgood.")
