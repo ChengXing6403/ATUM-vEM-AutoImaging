@@ -606,18 +606,23 @@ def process_first_image(image_path, img_name, output_folder, logger):
     return tmp_json
 
 
-def add_buffer(image, top_left, bottom_right):
-    # TODO: fix this function
+def add_buffer_to_template(image, vertical_buffer, horizontal_buffer, top_left, bottom_right):
     s = np.shape(image)
-    buffer = BUFFERBYPIXEL # move so it only affects the image taken
-    if top_left[0] - buffer > 0:
-        top_left = (top_left[0] - buffer, top_left[1])
-    if top_left[1] - buffer > 0:
-        top_left = (top_left[0], top_left[1] - buffer)
-    if bottom_right[0] + buffer < s[0]:
-        bottom_right = (bottom_right[0] + buffer, bottom_right[1])
-    if bottom_right[1] + buffer < s[1]:
-        bottom_right = (bottom_right[0], bottom_right[1] + buffer)
+
+    # Initialize new points
+    new_top_left = list(top_left)
+    new_bottom_right = list(bottom_right)
+
+    # Vertical (row) adjustment
+    new_top_left[0] = max(0, top_left[0] - vertical_buffer)
+    new_bottom_right[0] = min(s[0] - 1, bottom_right[0] + vertical_buffer)
+
+    # Horizontal (column) adjustment
+    new_top_left[1] = max(0, top_left[1] - horizontal_buffer)
+    new_bottom_right[1] = min(s[1] - 1, bottom_right[1] + horizontal_buffer)
+
+    return tuple(new_top_left), tuple(new_bottom_right)
+
 
 
 def apply_CLAHE(img, clip_limit=2.0, tile_grid_size=(8,8)):
@@ -744,7 +749,6 @@ def template_matching(template, image, prev_roi, logger):
 
     # if not good_match:
     reductions = [0.75]# [0.5, 0.75, 1]
-    # TODO: add blurring and contrast
     edgeThreshs = [10]
     contrastThreshs = [0.04]
     octaves = [3]
@@ -937,6 +941,11 @@ def process_next_image(image_path, img_name, output_folder, logger):
     # compare_imgs(old_cropped_image, cropped_image)
     # ssim_test(old_cropped_image, image, top_left, bottom_right)
 
+    logger.log(f"Drawing Cropped Image. Shape of cropped image: {cropped_image.shape}")
+    draw_image(cropped_image, "Cropped Image")
+
+    # Adding buffer for fast matches
+    cropped_image = add_buffer_to_template(image, 31, 31, ctop_left, cbottom_right)
     logger.log(f"Drawing Cropped Image. Shape of cropped image: {cropped_image.shape}")
     draw_image(cropped_image, "Cropped Image")
 
