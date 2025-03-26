@@ -468,6 +468,8 @@ def cordConversion_normalized_to_real(jsons_geo):
 
     FOV saved as global, takes only the shapes and nothing else. (only supports one shape for now)
     """ 
+
+    # I dont define a diff detector to be used for autofunctions.
     global FOV
     real_coordinates = {
         "Status": {
@@ -478,7 +480,11 @@ def cordConversion_normalized_to_real(jsons_geo):
             "Settings": {
                 "BeamTuningSettings": {
                     "AfasMode": "FocusAndStig",
-                    "AfasSearch": "Fine"
+                    "AfasSearch": "Fine",
+                    "CoarseTargetArea": {
+                    },
+                    "FineTargetArea": {
+                    }
                 },
                 "Image": {
                     "Beam": {
@@ -527,6 +533,31 @@ def cordConversion_normalized_to_real(jsons_geo):
 
         # Append to geometries list
         real_coordinates["StackImage"]["Settings"]["Image"]["Geometries"].append(rectangle)
+
+    shiftx = real_w
+    shifty = 0
+
+    # Set regions for autofunctions to run, where we shift by this value.
+    real_coordinates["StackImage"]["Settings"]["BeamTuningSettings"]["CoarseTargetArea"]["Rectangle"] = {
+        "Offset": {
+            "X": {"Unit": "um", "Value": real_x + shiftx},
+            "Y": {"Unit": "um", "Value": real_y + shifty}
+        },
+        "Width": {"Unit": "um", "Value": real_w},
+        "Height": {"Unit": "um", "Value": real_h},
+        "Rotation": {"Unit": "deg", "Value": 0}
+    }
+
+    real_coordinates["StackImage"]["Settings"]["BeamTuningSettings"]["FineTargetArea"]["Rectangle"] = {
+        "Offset": {
+            "X": {"Unit": "um", "Value": real_x + shiftx},
+            "Y": {"Unit": "um", "Value": real_y + shifty}
+        },
+        "Width": {"Unit": "um", "Value": real_w},
+        "Height": {"Unit": "um", "Value": real_h},
+        "Rotation": {"Unit": "deg", "Value": 0}
+    }
+
 
     # Add imaging protocol settings
     real_coordinates["StackImage"]["Settings"]["Image"]["Protocol"] = {
@@ -626,7 +657,7 @@ def add_buffer_to_template(image, vertical_buffer, horizontal_buffer, top_left, 
 
 
 def apply_CLAHE(img, clip_limit=2.0, tile_grid_size=(8,8)):
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    gray = to_gray(img)
     clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=tile_grid_size)
     return clahe.apply(gray)
 
@@ -835,14 +866,7 @@ def compute_ssim_heatmap(large_image, small_image):
     """
     Compute SSIM at each position where the small image can slide over the large image.
     """
-    if not len(large_image.shape) == 2:
-        gray_large = cv2.cvtColor(large_image, cv2.COLOR_BGR2GRAY)
-    else:
-        gray_large = large_image
-    if not len(small_image.shape) == 2:
-        gray_small = cv2.cvtColor(small_image, cv2.COLOR_BGR2GRAY)
-    else:
-        gray_small = small_image
+    gray_large, gray_small = to_gray(large_image), to_gray(small_image)
 
     h_small, w_small = gray_small.shape
     h_large, w_large = gray_large.shape
@@ -944,11 +968,11 @@ def process_next_image(image_path, img_name, output_folder, logger):
     logger.log(f"Drawing Cropped Image. Shape of cropped image: {cropped_image.shape}")
     draw_image(cropped_image, "Cropped Image")
 
-    # Adding buffer for fast matches
-    ctop_left, cbottom_right = add_buffer_to_template(image, 31, 31, ctop_left, cbottom_right)
-    cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
-    logger.log(f"Drawing Cropped Image. Shape of cropped image: {cropped_image.shape}")
-    draw_image(cropped_image, "Cropped Image")
+    # TODO: Adding buffer for fast matches, create pyramid of a certain amount of levels
+    # ctop_left, cbottom_right = add_buffer_to_template(image, 31, 31, ctop_left, cbottom_right)
+    # cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
+    # logger.log(f"Drawing Cropped Image. Shape of cropped image: {cropped_image.shape}")
+    # draw_image(cropped_image, "Cropped Image")
 
     cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
     cv2.imwrite(cropped_path, cropped_image)
@@ -1034,31 +1058,17 @@ def handle_first_iteration(logger):
     print(json.dumps(response, indent=4))  # Returning JSON output
 
 
-def handle_QA(image_id, iteration, logger):
+def handle_QA(image, logger):
     """
     Handles quality check (QA) and progressive imaging sequences.
     """
     logger.log(f"Performing QA or progressive imaging on image.")
 
     # Placeholder for QA check
-
-    draw_image(image_id, "QA Image")
+    draw_image(image, "QA Image")
     is_image_good = True
 
-    if is_image_good:
-        response = {
-            "Status": {
-                "Command": "Finish",
-                "Messages": [
-                    "All good"
-                ]
-            }
-        }
-    else:
-        response = {}
-
-    print(json.dumps(response, indent=4))  # Returning JSON output
-
+    return is_image_good
 
 def main():
     if not (len(sys.argv) == 3 or len(sys.argv) == 2): # removed 2 check
@@ -1071,6 +1081,7 @@ def main():
 
     overview_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\overview_images"
     output_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\templates_and_metadata"
+    AQoutput_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\Aquired_ROI"
     log_output_file = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\logs"
 
     logger = Logger(file_name="logs.txt", log_dir= log_output_file)
@@ -1087,6 +1098,7 @@ def main():
             imagei = imageii.reshape(imageii.shape[1], imageii.shape[0], -1)
 
             os.makedirs(overview_folder, exist_ok=True)
+            os.makedirs(AQoutput_folder, exist_ok=True)
             os.makedirs(output_folder, exist_ok=True)
         else:
             logger.log("No image ID provided.")
@@ -1131,9 +1143,26 @@ def main():
                 print(json.dumps(fjson, indent=4))
 
         elif iteration == 2:
-            # Further iterations: Perform QA or progressive imaging
-            handle_QA(imagei, iteration, logger)
+            # Further iterations: Perform QA or progressive imaging. Assume first image is in focus
+            good_image_flag = handle_QA(imagei, logger)
+            if good_image_flag:
+                logger.log("Allgood.")
+                response = {
+                    "Status": {
+                        "Command": "Finish",
+                        "Messages": [
+                            "All good"
+                        ]
+                    }
+                }
 
+                aq_path = os.path.join(AQoutput_folder, f"aq_{overview_images_list[-1]}")
+                cv2.imwrite(aq_path, imagei)
+            else:
+                logger.log("Something went wrong.")
+                response = {}
+
+            print(json.dumps(response, indent=4))  # Returning JSON output
         else:
             logger.log("Unexpected iteration number received.")
     
