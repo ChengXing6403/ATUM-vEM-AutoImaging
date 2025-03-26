@@ -621,7 +621,7 @@ def add_buffer_to_template(image, vertical_buffer, horizontal_buffer, top_left, 
     new_top_left[1] = max(0, top_left[1] - horizontal_buffer)
     new_bottom_right[1] = min(s[1] - 1, bottom_right[1] + horizontal_buffer)
 
-    return tuple(new_top_left), tuple(new_bottom_right)
+    return new_top_left, new_bottom_right
 
 
 
