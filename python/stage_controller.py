@@ -730,6 +730,9 @@ def test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logg
 
     cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
+    if int(cbottom_right[1]) > int(ctop_left[1]) or int(ctop_left[0]) > int(cbottom_right[0]):
+        return good_match, translation, matching_metrics
+
     draw_image(cropped_image, f"Cropped Image for {name}")
 
     jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
