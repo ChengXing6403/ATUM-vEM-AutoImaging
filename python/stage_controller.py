@@ -352,9 +352,9 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
 
 # Data Management
 
-def save_features(image_path, cropped_path, roi, feature_file):
+def save_features(image_path, cropped_path, roi, jsons, feature_file):
     # Save arrays in a single npz file (fastest for large arrays)
-    np.savez(feature_file, cropped_path=cropped_path, roi=roi, image_path=image_path)
+    np.savez(feature_file, cropped_path=cropped_path, roi=roi, json=jsons, image_path=image_path)
 
 
 def load_features(feature_file):
@@ -362,8 +362,9 @@ def load_features(feature_file):
     roi = data['roi']
     cropped_path = data['cropped_path']
     image_path = data['image_path'].item()
+    jsons = data['jsons']
     # out_of_bounds = data['out_of_bounds']
-    return image_path, cropped_path, roi #, out_of_bounds
+    return image_path, cropped_path, roi, jsons #, out_of_bounds
 
 # Image display functions for testing and verification
 
@@ -942,7 +943,7 @@ def process_next_image(image_path, img_name, output_folder, logger):
 
     prev_metadata_file = npz_files[-1]
     full_path = os.path.join(output_folder, prev_metadata_file)
-    prev_image_path, cropped_path, prev_roi = load_features(full_path)
+    prev_image_path, cropped_path, prev_roi, prev_jsons = load_features(full_path)
 
     old_cropped_image = cv2.imread(str(cropped_path))
     image = cv2.imread(str(image_path))
@@ -974,12 +975,12 @@ def process_next_image(image_path, img_name, output_folder, logger):
     # logger.log(f"Drawing Cropped Image. Shape of cropped image: {cropped_image.shape}")
     # draw_image(cropped_image, "Cropped Image")
 
-    cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
-    cv2.imwrite(cropped_path, cropped_image)
-    save_features(image_path, cropped_path, (top_left, bottom_right), os.path.join(output_folder, f"metadata_{img_name}"))
-
     logger.log("Drawing Image with Matched Box Double Check after conversions.", level="INFO")
     jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
+
+    cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
+    cv2.imwrite(cropped_path, cropped_image)
+    save_features(image_path, cropped_path, (top_left, bottom_right), jsons, os.path.join(output_folder, f"metadata_{img_name}"))
 
     for item in jsons:
         top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
@@ -1145,7 +1146,7 @@ def main():
         elif iteration == 2:
             # Further iterations: Perform QA or progressive imaging. Assume first image is in focus
             overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
-            
+
             good_image_flag = handle_QA(imagei, logger)
             if good_image_flag:
                 logger.log("Allgood.")
@@ -1162,7 +1163,16 @@ def main():
                 cv2.imwrite(aq_path, imagei)
             else:
                 logger.log("Something went wrong.")
-                response = {}
+
+                npz_files = sorted([f for f in os.listdir(output_folder) if f.startswith('metadata_') and f.endswith('.npz')])
+                if not npz_files:
+                    print("No previous metadata found.")
+                    return
+
+                prev_metadata_file = npz_files[-1]
+                full_path = os.path.join(output_folder, prev_metadata_file)
+                _, _, _, prev_jsons = load_features(full_path)
+                response = prev_jsons
 
             print(json.dumps(response, indent=4))  # Returning JSON output
         else:
