@@ -945,7 +945,8 @@ def process_next_image(image_path, img_name, output_folder, logger):
     draw_image(cropped_image, "Cropped Image")
 
     # Adding buffer for fast matches
-    cropped_image = add_buffer_to_template(image, 31, 31, ctop_left, cbottom_right)
+    ctop_left, cbottom_right = add_buffer_to_template(image, 31, 31, ctop_left, cbottom_right)
+    cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
     logger.log(f"Drawing Cropped Image. Shape of cropped image: {cropped_image.shape}")
     draw_image(cropped_image, "Cropped Image")
 
