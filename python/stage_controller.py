@@ -385,6 +385,9 @@ def draw_image(img, name, cords = None, bounding_box_flag = False):
 
             colour = colours[i % 12]
             cv2.rectangle(rimg, ntl, nbr, colour, 2) # blue
+            
+            cv2.circle(rimg, ntl, 5, colour, -1)
+            cv2.circle(rimg, nbr, 5, colour, -1)
 
     cv2.imshow(name, rimg)
     cv2.waitKey(0)
