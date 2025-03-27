@@ -633,7 +633,7 @@ def process_first_image(image_path, img_name, output_folder, logger):
         cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
         cv2.imwrite(cropped_path, cropped_image)
         # Assumes user does not select out of bounds region for first image
-        save_features(image_path, cropped_path, (top_left, bottom_right), os.path.join(output_folder, f"metadata_{img_name}"))
+        save_features(image_path, cropped_path, (top_left, bottom_right), tmp_json, os.path.join(output_folder, f"metadata_{img_name}"))
     
     return tmp_json
 
@@ -1175,7 +1175,7 @@ def main():
                 prev_metadata_file = npz_files[-1]
                 full_path = os.path.join(output_folder, prev_metadata_file)
                 _, _, _, prev_jsons = load_features(full_path)
-                response = prev_jsons
+                response = cordConversion_normalized_to_real(prev_jsons)
 
             print(json.dumps(response, indent=4))  # Returning JSON output
         else:
