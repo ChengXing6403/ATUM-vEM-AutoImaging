@@ -966,8 +966,10 @@ def process_next_image(image_path, img_name, output_folder, logger):
     # Splice number of rows by y value of points. Splice number of columns by x value of points.
     cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
-    # compare_imgs(old_cropped_image, cropped_image)
-    # ssim_test(old_cropped_image, image, top_left, bottom_right)
+    compare_imgs(old_cropped_image, cropped_image)
+
+    # To show test makes sense.
+    ssim_test(old_cropped_image, image, top_left, bottom_right)
 
     logger.log(f"Drawing Cropped Image. Shape of cropped image: {cropped_image.shape}")
     draw_image(cropped_image, "Cropped Image")
@@ -1146,7 +1148,8 @@ def main():
                 fjson = cordConversion_normalized_to_real(jsons_geo)
                 print(json.dumps(fjson, indent=4))
 
-        elif iteration == 2:
+        elif iteration >= 2: 
+            # We perform QA repetitivly until we pass to next section.
             # Further iterations: Perform QA or progressive imaging. Assume first image is in focus
             overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
 
