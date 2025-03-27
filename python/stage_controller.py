@@ -354,7 +354,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
 
 def save_features(image_path, cropped_path, roi, jsons, feature_file):
     # Save arrays in a single npz file (fastest for large arrays)
-    np.savez(feature_file, cropped_path=cropped_path, roi=roi, json=jsons, image_path=image_path)
+    np.savez(feature_file, cropped_path=cropped_path, roi=roi, jsons=jsons, image_path=image_path)
 
 
 def load_features(feature_file):
