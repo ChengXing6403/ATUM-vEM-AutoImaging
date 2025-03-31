@@ -1,13 +1,22 @@
+#############################################################
+#  Takes the DMS ID of the image aquisition
+#  Allows for user to select High Resolution areas with a variety or shape options and other settings.
+# -----------------------------------------------------------
+# Humza Iqbal
+# Started: November 15, 2024
+#############################################################
+
 from fix_imports import *
 import RhDmsUtils as Rh
 
 import json
 import sys
 import cv2
-# from screeninfo import get_monitors
 import grpc
 import numpy as np
 from PIL import Image
+# import matplotlib.pyplot as plt
+
 
 # REFERENCE roi_selection_doc.txt for code documentation
 
@@ -25,23 +34,24 @@ rectangle_start = None
 circle_center = None
 circle_radius = 0
 tmp = None
-scaling_factors = (1.0, 1.0)
 img_center = (0,0)
 
 draw_clr = (0, 255, 0)
 select_clr = (0, 0, 255)
 
 # Add a new global variable for the drag-and-drop feature
+tmpangle = None
+strangle = None
 selected_shape = None
 selected_shapes = []
 drag_offset = (0, 0)  # Offset between the shape's position and the mouse click point
 
 def main():
     if len(sys.argv) != 2:
-        print("Usage: script.py <input1>")
+        print("Usage: script.py <input1>") # added a testing flag
         sys.exit(1)
 
-    global G_CLIENT_ID, img_center
+    global G_CLIENT_ID
 
     try:
         acqId = sys.argv[1]
@@ -50,82 +60,12 @@ def main():
             dms_stub = Rh.RhodiumDataModel_grpc.ModelManagementStub(dms_channel)
 
             # Display the acquisition image and allow user to select ROIs
-            rois = displayAcquisition_ROI(acqId, dms_stub, G_CLIENT_ID, "Overview")
+            rois, scaling_factors, img = displayAcquisition_ROI(acqId, dms_stub, G_CLIENT_ID, "Overview", 0, None)
             
             # Prepare JSON output with selected ROIs
             json_output = []
-            for roi in rois:
-                # Scale helper function
-                def scale_to_original(x, y):
-                    sx, sy = scaling_factors
-                    # print(f"OG ({x}, {y}). Scaled ({x * sx}, {y * sy}). ScaleFactors ({sx}, {sy})")
-                    return x * sx, y * sy
-
-                if roi["shape"] == "ellipse":
-                    scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
-                    scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
-                    scaled_axes = (roi["axes"][0] * scaling_factors[0],
-                                   roi["axes"][1] * scaling_factors[1])
-                    json_output.append({
-                        "Ellipse": {
-                            "Offset": {
-                                "X": {"Value": scaled_center[0], "Unit": "px"},
-                                "Y": {"Value": scaled_center[1], "Unit": "px"}
-                            },
-                            "Width": {"Value": scaled_axes[0] * 2, "Unit": "px"},
-                            "Height": {"Value": scaled_axes[1] * 2, "Unit": "px"},
-                            "Rotation": {"Value": roi["rotation_angle"], "Unit": "deg"}
-                        }
-                    })
-                elif roi["shape"] == "rectangle":
-                    scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
-                    scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
-                    scaled_start = scale_to_original(roi["start"][0], roi["start"][1])
-                    scaled_end = scale_to_original(roi["end"][0], roi["end"][1])
-                    json_output.append({
-                        "Rectangle": {
-                            "Offset": {
-                                "X": {"Value": scaled_center[0], "Unit": "px"},
-                                "Y": {"Value": scaled_center[1], "Unit": "px"}
-                            },
-                            "Width": {"Value": abs(scaled_end[0] - scaled_start[0]), "Unit": "px"},
-                            "Height": {"Value": abs(scaled_end[1] - scaled_start[1]), "Unit": "px"},
-                            "Rotation": {"Value": roi["rotation_angle"], "Unit": "deg"}
-                        }
-                    })
-                elif roi["shape"] == "polygon":
-                    # print(f"Og Center: {roi["center"]}, Og Nodes: {roi["points"]}, New Center {scale_to_original(roi["center"][0], roi["center"][1])}, New Nodes: {[scale_to_original(point[0] + roi["center"][0], point[1] + roi["center"][1]) for point in roi["points"]]}")
-                    scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
-                    scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
-                    scaled_points = [scale_to_original(point[0], point[1]) for point in roi["points"]]
-                    json_output.append({
-                        "Polygon": {
-                            "Offset": {
-                                "X": {"Value": scaled_center[0], "Unit": "px"},
-                                "Y": {"Value": scaled_center[1], "Unit": "px"}
-                            },
-                            "Nodes": [
-                                {"X": {"Value": point[0], "Unit": "px"}, "Y": {"Value": point[1], "Unit": "px"}}
-                                for point in scaled_points
-                            ],
-                            "Rotation": {"Value": roi["rotation_angle"], "Unit": "deg"}
-                        }
-                    })
-                elif roi["shape"] == "circle":
-                    scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
-                    scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
-                    scaled_radius = roi["radius"] * scaling_factors[0]  # Assuming uniform scaling
-                    json_output.append({
-                        "Ellipse": {
-                            "Offset": {
-                                "X": {"Value": scaled_center[0], "Unit": "px"},
-                                "Y": {"Value": scaled_center[1], "Unit": "px"}
-                            },
-                            "Width": {"Value": scaled_radius * 2, "Unit": "px"},
-                            "Height": {"Value": scaled_radius * 2, "Unit": "px"},
-                            "Rotation": {"Value": roi["rotation_angle"], "Unit": "deg"}
-                        }
-                    })
+            
+            Normalize_Scale(json_output, rois, scaling_factors)
 
             # Print the JSON output
             print(json.dumps(json_output, indent=4))
@@ -133,26 +73,105 @@ def main():
     except grpc.RpcError as e:
         Rh.handle_gRPC_error(e)
 
-def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name):
-    global img_center, scaling_factors
-    buffer = Rh.GetAquisitionAsImageBuffer(acquisitionId=acquisitionId, dms_stub=dms_stub, clientId=clientId)
-    if buffer is None:
-        print(f'ERROR: Could not get image buffer for name="{name}" acquisitionId="{acquisitionId}"')
-        return []
+def Normalize_Scale(json_output, rois, scaling_factors):
+    global img_center
 
-    # Convert buffer to PIL Image
-    imageSize = buffer.shape
-    image = Image.frombuffer(mode='L', size=imageSize, data=buffer)
+    for roi in rois:
+        # Scale helper function - to scale to [-0.5, 0.5]^2 normalized cords
+        def scale_to_original(x, y):
+            sx, sy = scaling_factors
+            return x * sx, y * sy
+
+        # shapes to JSON. rotation_angle is contained in [0, 360]. we also move the origin of the image from top left to center
+        if roi["shape"] == "ellipse":
+            scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
+            scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
+            scaled_axes = (roi["axes"][0] * scaling_factors[0],
+                            roi["axes"][1] * scaling_factors[1])
+            json_output.append({
+                "Ellipse": {
+                    "Offset": {
+                        "X": {"Value": scaled_center[0], "Unit": "px-"},
+                        "Y": {"Value": scaled_center[1], "Unit": "px"}
+                    },
+                    "Width": {"Value": scaled_axes[0] * 2, "Unit": "px"},
+                    "Height": {"Value": scaled_axes[1] * 2, "Unit": "px"},
+                    "Rotation": {"Value": roi["rotation_angle"], "Unit": "deg"}
+                }
+            })
+        elif roi["shape"] == "rectangle":
+            scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
+            scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
+            scaled_start = scale_to_original(roi["start"][0], roi["start"][1])
+            scaled_end = scale_to_original(roi["end"][0], roi["end"][1])
+            json_output.append({
+                "Rectangle": {
+                    "Offset": {
+                        "X": {"Value": scaled_center[0], "Unit": "px"},
+                        "Y": {"Value": scaled_center[1], "Unit": "px"}
+                    },
+                    "Width": {"Value": abs(scaled_end[0] - scaled_start[0]), "Unit": "px"},
+                    "Height": {"Value": abs(scaled_end[1] - scaled_start[1]), "Unit": "px"},
+                    "Rotation": {"Value": roi["rotation_angle"], "Unit": "deg"}
+                }
+            })
+        elif roi["shape"] == "polygon":
+            scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
+            scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
+            scaled_points = [scale_to_original(point[0], point[1]) for point in roi["points"]]
+            json_output.append({
+                "Polygon": {
+                    "Offset": {
+                        "X": {"Value": scaled_center[0], "Unit": "px"},
+                        "Y": {"Value": scaled_center[1], "Unit": "px"}
+                    },
+                    "Nodes": [
+                        {"X": {"Value": point[0], "Unit": "px"}, "Y": {"Value": point[1], "Unit": "px"}}
+                        for point in scaled_points
+                    ],
+                    "Rotation": {"Value": roi["rotation_angle"], "Unit": "deg"}
+                }
+            })
+        elif roi["shape"] == "circle":
+            scaled_center = scale_to_original(roi["center"][0], roi["center"][1])
+            scaled_center = (scaled_center[0] - img_center[0], -(scaled_center[1] - img_center[1]))
+            scaled_radius = roi["radius"] * scaling_factors[0]  # Assuming uniform scaling
+            json_output.append({
+                "Ellipse": {
+                    "Offset": {
+                        "X": {"Value": scaled_center[0], "Unit": "px"},
+                        "Y": {"Value": scaled_center[1], "Unit": "px"}
+                    },
+                    "Width": {"Value": scaled_radius * 2, "Unit": "px"},
+                    "Height": {"Value": scaled_radius * 2, "Unit": "px"},
+                    "Rotation": {"Value": roi["rotation_angle"], "Unit": "deg"}
+                }
+            })
+
+
+def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name, testing, img_N):
+    global img_center
+    if testing == 0:
+        buffer = Rh.GetAquisitionAsImageBuffer(acquisitionId=acquisitionId, dms_stub=dms_stub, clientId=clientId)
+        if buffer is None:
+            print(f'ERROR: Could not get image buffer for name="{name}" acquisitionId="{acquisitionId}"')
+            return []
+
+        # Convert buffer to PIL Image
+        imageSize = buffer.shape
+        image = Image.frombuffer(mode='L', size=imageSize, data=buffer)
+    elif testing == 1:
+        image = img_N
+        
+    scaling_factors = (1.0, 1.0)
     
     img_cv = np.array(image)
     if len(img_cv.shape) == 2:  # If grayscale, convert to BGR
         img_cv = cv2.cvtColor(img_cv, cv2.COLOR_GRAY2BGR)
 
-    s = np.shape(img_cv)
-    # img_center = (s[0]//2, s[1]//2)
+    # set global values so we can resize to normalized cords later
     img_center = (0.5, 0.5)
     resized_img_cv = resize_image_to_screen(img_cv) # Here we resize
-
     s = np.shape(resized_img_cv)
     scaling_factors = (1/s[0], 1/s[1])
 
@@ -186,19 +205,17 @@ def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name):
             delete_shapes(img_copy)
         elif key == ord('q') or key == ord('Q'):
             break
-
+    
     cv2.destroyAllWindows()
-    return selected_rois
+    return selected_rois, scaling_factors, image
 
 def resize_image_to_screen(img):
-    # screen_width = 1980
-    # screen_height = 1080
+    # HARD coded, can use lib to fix this
     global scaling_factors
     max_height = int(920 * 0.8)
     
     if img.shape[0] > max_height:
         new_width = int(img.shape[1] * max_height / img.shape[0])
-        # scaling_factors = (img.shape[1] / new_width, img.shape[0] / max_height)
         return cv2.resize(img, (new_width, max_height))
     
     return img
@@ -321,36 +338,41 @@ def rotate_point_around_center(point, angle):
 
 # handles rotation
 def handle_rotation(event, x, y):
-    global selected_shape
+    global selected_shape, tmpangle, strangle
 
     if event == cv2.EVENT_LBUTTONDOWN:
         selected_shape = select_shape(x, y)  # Select the shape
+        if selected_shape is not None:
+            shape_type, shape_data = selected_shape
+            center = shape_data["center"]
+            strangle = shape_data["rotation_angle"]
+            tmpangle = np.arctan2(-(y - center[1]), x - center[0])
     elif event == cv2.EVENT_MOUSEMOVE and selected_shape:
         shape_type, shape_data = selected_shape  # Unpack the tuple
         center = shape_data["center"]  # Get center point of the shape
-        rotation_anglea = np.arctan2(y - center[1], x - center[0]) * (180 / np.pi)  # Convert to degrees
-        rotation_angle = np.arctan2(-(y - center[1]), x - center[0]) * (180 / np.pi)  # Convert to degrees
+        rotation_angle = np.arctan2(-(y - center[1]), x - center[0]) * (180 / np.pi) - tmpangle  * (180 / np.pi)  # Convert to degrees
         if rotation_angle < 0:
             rotation_angle = 360 + rotation_angle
-        shape_data["rotation_angle"] = rotation_angle  # Update rotation
+        shape_data["rotation_angle"] = strangle + rotation_angle  # Update rotation
     elif event == cv2.EVENT_LBUTTONUP:
         selected_shape = None  # Deselect
+        tmpangle = 0
+        strangle = 0
 
 def adjust_angle(angle):
     if angle > 180:
         return 360 - angle
     else:
         return -angle
-
+    
 def delete_shapes(img):
     """Delete the currently selected shape."""
     global selected_shapes, selected_rois
 
     for shape in selected_shapes:
         shape_type, shape_data = shape
-        for i in selected_rois:
-            if are_shapes_equal(shape_data, i):
-                selected_rois.remove(shape_data)  # Remove the shape from the list
+        # Use a manual search to find the matching shape and remove it
+        selected_rois = [roi for roi in selected_rois if not are_shapes_equal(roi, shape_data)]
     selected_shapes.clear()
 
 def reset_shapes():
@@ -365,7 +387,7 @@ def select_shape(x, y):
     """Detect if a shape is clicked based on the cursor position."""
     for roi in reversed(selected_rois):  # Reverse to prioritize last-drawn shapes
         if roi["shape"] == "ellipse":
-            if is_point_in_ellipse((x, y), roi["center"], roi["axes"], adjust_angle(roi["rotation_angle"])):
+            if is_point_in_ellipse((x, y), roi["center"], roi["axes"], adjust_angle(roi["rotation_angle"])): # We dont adjust angle for ellipse, bec we want to make neg rotation to check
                 return ("ellipse", roi)
         elif roi["shape"] == "circle":
             if is_point_in_circle((x, y), roi["center"], roi["radius"]):
@@ -389,9 +411,18 @@ def is_point_in_ellipse(point, center, axes, angle):
     rx, ry = axes
     
     translated_x, translated_y = x - cx, y - cy
-    
-    rotated_x, rotated_y = rotate_point_around_center((translated_x, translated_y), -angle)
-    
+    rotated_x, rotated_y = rotate_point_around_center((translated_x, translated_y), np.deg2rad(-angle))
+
+    # x = np.linspace(-100.0, 100.0, 1000)
+    # y = np.linspace(-100.0, 100.0, 1000)
+    # X, Y = np.meshgrid(x,y)
+    # F = X**2 / rx ** 2 + Y**2 / ry **2 
+    # plt.contour(X, Y, F, levels=[1], colors='blue', label="Axis-Aligned Ellipse")
+    # plt.scatter([0],[0], color='green', label="Point")
+    # plt.scatter([translated_x], [translated_y], color='red', label="Point")
+    # plt.scatter([rotated_x], [rotated_y], color='green', label="Point")
+    # plt.show()
+
     return (rotated_x**2) / rx**2 + (rotated_y**2) / ry**2 <= 1
 
 def is_point_in_circle(point, center, radius):
@@ -407,7 +438,6 @@ def is_point_in_polygon(point, vertices):
 
 def set_mode(new_mode):
     global mode, selected_shape
-    # print(f"Mode set to {new_mode}") # Comment this out, only output should be the JSON string.
     mode = new_mode
     selected_shape = None  # Clear any selected shape when changing modes
 
@@ -493,9 +523,12 @@ def are_shapes_equal(roi, selected_shape):
     if roi.keys() != selected_shape.keys():
         return False
     for key in roi:
-        if isinstance(roi[key], np.ndarray):
+        if isinstance(roi[key], np.ndarray) and isinstance(selected_shape[key], np.ndarray):
             if not np.array_equal(roi[key], selected_shape[key]):
                 return False
+        elif isinstance(roi[key], np.ndarray) or isinstance(selected_shape[key], np.ndarray):
+            # Handle cases where one is a NumPy array and the other is not
+            return False
         elif roi[key] != selected_shape[key]:
             return False
     return True
@@ -519,7 +552,6 @@ def draw_all_shapes(img):
             points_array = np.array(wrtocenter, dtype=np.int32).reshape((-1, 1, 2))
             cv2.polylines(img, [points_array], isClosed=True, color=color, thickness=2)
         elif roi["shape"] == "polygon":
-            # points = np.array(roi["points"], np.int32)
             rotp = [rotate_point_around_center(point, np.deg2rad(adjust_angle(roi["rotation_angle"]))) for point in roi["points"]]
             wrtocenter = [(point[0] + roi["center"][0], point[1] + roi["center"][1]) for point in rotp]
             points_array = np.array(wrtocenter, dtype=np.int32).reshape((-1, 1, 2))
@@ -529,6 +561,3 @@ def draw_all_shapes(img):
 
 if __name__ == "__main__":
     main()
-
-
-# Add top of images. change resize thing.

@@ -29,7 +29,7 @@
         },
         "Rotation": {
           "$ref": "../ValueWithUnit/ValueWithUnit.schema.json",
-          "description": "The geometry is rotated around it's (0,0) point and is then offset."
+          "description": "The geometry is rotated around its (0,0) point and is then offset."
         },
         "Width": {
           "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
@@ -79,7 +79,7 @@
         },
         "Rotation": {
           "$ref": "../ValueWithUnit/ValueWithUnit.schema.json",
-          "description": "The geometry is rotated around it's (0,0) point and is then offset."
+          "description": "The geometry is rotated around its (0,0) point and is then offset."
         },
         "ScanRotationOffset": {
           "$ref": "../ValueWithUnit/ValueWithUnit.schema.json",

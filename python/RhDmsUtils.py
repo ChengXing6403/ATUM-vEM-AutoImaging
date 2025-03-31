@@ -283,7 +283,12 @@ def SaveImageBufferToFile(buffer, filepath):
         return
     
     try:
-        imageSize = buffer.shape
+        # PIL Image size uses (width, height)
+        # numpy array shape uses (height, width)
+        # https://stackoverflow.com/a/49085364/883015
+        # imageSize = buffer.shape
+        # so we need to flip (height, width) shape to (width, height) size to use it with PIL
+        imageSize = (buffer.shape[1], buffer.shape[0])
         image = Image.frombuffer(mode='L', size=imageSize, data=buffer)
         EnsureParentFolders(path=filepath)
         image.save(filepath)

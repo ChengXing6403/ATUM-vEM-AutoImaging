@@ -1,0 +1,11 @@
+{
+    "Dwell": {
+        "Value": 10,
+        "Unit": "us"
+    },
+    "LineAveraging": 3,
+    "PixelSize": {
+        "Value": 10,
+        "Unit": "nm"
+    }
+}

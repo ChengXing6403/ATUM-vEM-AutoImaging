@@ -1,0 +1,10 @@
+{
+    "AcceleratingVoltage": {
+        "Value": 3E4,
+        "Unit": "V"
+    },
+    "ProbeCurrent": {
+        "Value": 300,
+        "Unit": "pA"
+    }
+}

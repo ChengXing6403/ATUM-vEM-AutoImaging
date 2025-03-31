@@ -1,0 +1,70 @@
+{
+  "$schema": "http://json-schema.org/draft-04/schema#",
+  "title": "Beam",
+  "description": "Specify the beam to be used for an operation.",
+  "version": "2.1",
+  "type": "object",
+  "properties": {
+    "Name": {
+      "type": "string",
+      "enum": [
+        "SEM",
+        "FIB"
+      ]
+    },
+    "Fov": {
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json#",
+      "description": "Full deflection field of view including length units. If FOV, PixelCount and PixelSize are all specified, PixelCount and PixelSize take precedent over FOV."
+    },
+    "ScanRotation": {
+      "$ref": "../ValueWithUnit/ValueWithUnit.schema.json#",
+      "description": "The scan rotation to be set on the beam.  If not specified, the scan rotation will remain unchanged."
+    },
+    "DynamicFocus": {
+      "properties": {
+        "Mode": {
+          "type": "string",
+          "enum": [
+            "None",
+            "AtlasDynamicFocus",
+            "EoBoardDynamicFocus"
+          ]
+        },
+        "AtlasDynamicFocus": {
+          "properties": {
+            "Enabled": {
+              "type": "boolean"
+            },
+            "Angle": {
+              "$ref": "../ValueWithUnit/ValueWithUnit.schema.json#",
+              "description": "The angle tells the inclination of the plane on which the WD is to be changed.  For the cross-section face, it is -36°."
+            },
+            "OriginalFocus": {
+              "$ref": "../ValueWithUnit/ValueWithUnit.schema.json#"
+            },
+            "YImageCenter": {
+              "$ref": "../ValueWithUnit/ValueWithUnit.schema.json#"
+            }           
+          },
+          "additionalProperties": false
+        },
+        "EoBoardDynamicFocus": {
+          "properties": {
+            "Enabled": {
+              "type": "boolean"
+            },
+            "FcfSetting": {
+              "$ref": "../ValueWithUnit/ValueWithUnit.schema.json#",
+              "description": "The FCF setting value to be pushed to SmartSEM, in percent."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "Name"
+  ]
+}

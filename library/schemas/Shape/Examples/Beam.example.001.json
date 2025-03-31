@@ -1,0 +1,21 @@
+{
+    "Fov": {
+        "Unit": "um",
+        "Value": 50
+    },
+    "DynamicFocus": {
+        "Mode": "AtlasDynamicFocus",
+        "AtlasDynamicFocus": {
+            "Enabled": true,
+            "Angle": {
+                "Unit": "rad",
+                "Value": -0.628319
+            }
+        }
+    },
+    "ScanRotation": {
+        "Value": 349.73,
+        "Unit": "deg"
+    },
+    "Name": "SEM"
+}

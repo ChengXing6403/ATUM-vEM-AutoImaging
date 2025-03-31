@@ -1,0 +1,39 @@
+{
+    "Beam": {
+        "Name": "SEM"
+    },
+    "Probe": {
+        "Id": "SomeProbeId"
+    },
+    "Protocol": {
+        "Id": "SomeProtocolId"
+    },
+    "Geometries": [
+        {
+            "Rectangle": {
+                "Rotation": {
+                    "Unit": "rad",
+                    "Value": 0.0
+                },
+                "Offset": {
+                    "X": {
+                        "Unit": "normalized",
+                        "Value": 0.0
+                    },
+                    "Y": {
+                        "Unit": "normalized",
+                        "Value": 0.0
+                    }
+                },
+                "Width": {
+                    "Unit": "normalized",
+                    "Value": 1.0
+                },
+                "Height": {
+                    "Unit": "normalized",
+                    "Value": 1.0
+                }
+            }
+        }
+    ]
+}

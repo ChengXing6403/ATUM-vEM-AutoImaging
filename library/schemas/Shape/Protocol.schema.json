@@ -1,0 +1,108 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Protocol",
+  "description": "A protocol that requires either an Id or a Name.  A protocol will always have an intent.",
+  "version": "2.1",
+  "type": "object",
+  "definitions": {
+    "RhDetectorSettings": {
+      "type": "object",
+      "properties": {
+        "Brightness": {
+          "description": "Include brightness to alter the detector setting.",
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+        },
+        "Contrast": {
+          "description": "Include contrast to alter the detector setting.",
+          "$ref": "../ValueWithUnit/ValueWithUnit.schema.json"
+        }
+      }
+    },
+    "RhDcfiProcessingSettings": {
+      "type": "object",
+      "description": "The specification of setting to process a multi-frame acquisition into a single drift corrected result.",
+      "properties": {
+        "ExcludeFirstFrames": {
+          "type": "integer",
+          "description": "The number of frames to exclude at the start of the DCFI frame stack.  A value of 2 means that the first 2 frames of the series will not be used. The value cannot be larger than the total number of frames in the DCFI image."
+        },
+        "FramesToIntegrate": {
+          "type": "integer",
+          "description": "The total number of frames to use to build the DCFI image.  It cannot be larger than total frame count - excluded frames.  A value of -1 means integrate as many frames as possible."
+        },
+        "ReferenceFrame": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "description": "The index of the reference frame, 0 is the first frame that is not excluded."
+            },
+            {
+              "type": "string",
+              "enum": [
+                "First",
+                "Last"
+              ],
+              "description": "First is the first frame that is not excluded."
+            }
+          ]
+        },
+        "WaitForResult": {
+          "type": "boolean",
+          "description": "When true, the granule will wait until the processing is complete and the result image is available in the output location before transitioning to a Finished state.  The default is true."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "Id": {
+      "type": "string",
+      "description": "Unique identifier for the protocol."
+    },
+    "Name": {
+      "type": "string",
+      "description": "Name of the protocol."
+    },
+    "Intent": {
+      "type": "string",
+      "description": "The intent of the protocol."
+    },
+    "SimpleImagingContext": {
+      "$ref": "./Protocol.SimpleImagingContext.schema.json"
+    },
+    "Context": {
+      "$ref": "./Protocol.Context.schema.json"
+    },
+    "EndPoint": {
+      "$ref": "./EndPoint.schema.json"
+    },
+    "Detectors": {
+      "type": "object",
+      "patternProperties": {
+        "^.*$": {
+          "$ref": "#/definitions/RhDetectorSettings"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Processing": {
+      "type": "object",
+      "properties": {
+        "Dcfi": {
+          "$ref": "#/definitions/RhDcfiProcessingSettings",
+          "description": "If the Dcfi element in present in Processing, DCFI processing will be performed on the images.  DCFI will rely on the frame count that is provided in the EndPoint section of the protcol."
+        }
+      }
+    }
+  },
+  "required": [
+    "Id"
+  ],
+  "not": {
+    "required": [
+      "SimpleImagingContext",
+      "Context"
+    ]
+  },
+  "additionalProperties": false
+}
