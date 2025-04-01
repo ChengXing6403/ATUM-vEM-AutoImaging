@@ -15,7 +15,7 @@ import cv2
 import matplotlib.pyplot as plt
 from skimage.metrics import structural_similarity
 import scipy.ndimage as ndimage
-import imagehash
+# import imagehash
 import sys
 import time
 from datetime import datetime
@@ -935,71 +935,71 @@ def ssim_test(template, full_image, top_left, bottom_right):
      
 
 
-def perceptual_hash(image):
-    """Compute the perceptual hash (pHash) of an image."""
-    return imagehash.phash(Image.fromarray(image))
+# def perceptual_hash(image):
+#     """Compute the perceptual hash (pHash) of an image."""
+#     return imagehash.phash(Image.fromarray(image))
 
-def compute_phash_heatmap(large_image, small_image):
-    """
-    Compute perceptual hash (pHash) similarity at each position where 
-    the small image can slide over the large image.
-    """
-    gray_large, gray_small = to_gray(large_image), to_gray(small_image)
+# def compute_phash_heatmap(large_image, small_image):
+#     """
+#     Compute perceptual hash (pHash) similarity at each position where 
+#     the small image can slide over the large image.
+#     """
+#     gray_large, gray_small = to_gray(large_image), to_gray(small_image)
 
-    h_small, w_small = gray_small.shape
-    h_large, w_large = gray_large.shape
+#     h_small, w_small = gray_small.shape
+#     h_large, w_large = gray_large.shape
 
-    phash_map = np.zeros((h_large - h_small + 1, w_large - w_small + 1))
+#     phash_map = np.zeros((h_large - h_small + 1, w_large - w_small + 1))
 
-    small_hash = perceptual_hash(gray_small)
+#     small_hash = perceptual_hash(gray_small)
 
-    for y in range(h_large - h_small + 1):
-        for x in range(w_large - w_small + 1):
-            window = gray_large[y:y + h_small, x:x + w_small]
-            window_hash = perceptual_hash(window)
+#     for y in range(h_large - h_small + 1):
+#         for x in range(w_large - w_small + 1):
+#             window = gray_large[y:y + h_small, x:x + w_small]
+#             window_hash = perceptual_hash(window)
 
-            # Compute normalized similarity (1 - Hamming distance)
-            similarity = 1 - (small_hash - window_hash) / len(small_hash.hash)**2
-            phash_map[y, x] = similarity  # Store similarity score
+#             # Compute normalized similarity (1 - Hamming distance)
+#             similarity = 1 - (small_hash - window_hash) / len(small_hash.hash)**2
+#             phash_map[y, x] = similarity  # Store similarity score
 
-    return phash_map
+#     return phash_map
 
-def plot_phash_3d(phash_map):
-    """Plot perceptual hash similarity values as a 3D surface."""
-    fig = plt.figure(figsize=(10, 7))
-    ax = fig.add_subplot(111, projection='3d')
+# def plot_phash_3d(phash_map):
+#     """Plot perceptual hash similarity values as a 3D surface."""
+#     fig = plt.figure(figsize=(10, 7))
+#     ax = fig.add_subplot(111, projection='3d')
 
-    X = np.arange(phash_map.shape[1])
-    Y = np.arange(phash_map.shape[0])
-    X, Y = np.meshgrid(X, Y)
+#     X = np.arange(phash_map.shape[1])
+#     Y = np.arange(phash_map.shape[0])
+#     X, Y = np.meshgrid(X, Y)
 
-    ax.plot_surface(X, Y, phash_map, cmap='viridis')
-    ax.set_xlabel('X (Sliding Window Position)')
-    ax.set_ylabel('Y (Sliding Window Position)')
-    ax.set_zlabel('pHash Similarity')
-    ax.set_title('pHash Similarity Map')
+#     ax.plot_surface(X, Y, phash_map, cmap='viridis')
+#     ax.set_xlabel('X (Sliding Window Position)')
+#     ax.set_ylabel('Y (Sliding Window Position)')
+#     ax.set_zlabel('pHash Similarity')
+#     ax.set_title('pHash Similarity Map')
 
-    plt.show()
+#     plt.show()
 
-def compare_imgs_phash(old, new):
-    larger, smaller = identify_larger_image(old, new)
+# def compare_imgs_phash(old, new):
+#     larger, smaller = identify_larger_image(old, new)
 
-    smaller = crop_edges(smaller, crop_size=30)
+#     smaller = crop_edges(smaller, crop_size=30)
 
-    phash_hm = compute_phash_heatmap(larger, smaller)
+#     phash_hm = compute_phash_heatmap(larger, smaller)
 
-    plot_phash_3d(phash_hm)
+#     plot_phash_3d(phash_hm)
 
-def phash_test(template, full_image, top_left, bottom_right):
-    translation = bottom_right[1] - top_left[1] + 3
-    ntl = (top_left[0], top_left[1] + translation)
-    nbr = (bottom_right[0], bottom_right[1] + translation)
+# def phash_test(template, full_image, top_left, bottom_right):
+#     translation = bottom_right[1] - top_left[1] + 3
+#     ntl = (top_left[0], top_left[1] + translation)
+#     nbr = (bottom_right[0], bottom_right[1] + translation)
 
-    test_region_no_feature = full_image[int(nbr[1]):int(ntl[1]), int(ntl[0]):int(nbr[0])]
+#     test_region_no_feature = full_image[int(nbr[1]):int(ntl[1]), int(ntl[0]):int(nbr[0])]
 
-    draw_image(full_image, "Phash TEST", [(top_left, bottom_right), (ntl, nbr)], True)
+#     draw_image(full_image, "Phash TEST", [(top_left, bottom_right), (ntl, nbr)], True)
 
-    compare_imgs_phash(template, test_region_no_feature)
+#     compare_imgs_phash(template, test_region_no_feature)
 
 
 def validate_ssim_match(ssim_map, threshold=0.8, min_prominence=0.1):
