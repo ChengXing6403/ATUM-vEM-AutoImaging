@@ -14,6 +14,8 @@ import json
 import cv2
 import matplotlib.pyplot as plt
 from skimage.metrics import structural_similarity
+import scipy.ndimage as ndimage
+import imagehash
 import sys
 import time
 from datetime import datetime
@@ -769,21 +771,21 @@ def template_matching(template, image, prev_roi, logger):
     logger.log(f"Start FASTB", level="INFO")
     cv2.destroyAllWindows() 
 
-    #CLAHE
-    settings = ("FASTB CLAHE", True, False, False, 1, "FAST_BRIEF")
-    good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
+    # #CLAHE
+    # settings = ("FASTB CLAHE", True, False, False, 1, "FAST_BRIEF")
+    # good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
 
-    # BLURRING
-    settings = ("FASTB BLUR", False, True, False, 1, "FAST_BRIEF")
-    good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
+    # # BLURRING
+    # settings = ("FASTB BLUR", False, True, False, 1, "FAST_BRIEF")
+    # good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
 
-    # CLAHE Then Blur
-    settings = ("FASTB CLAHE THEN BLUR", True, True, False, 1, "FAST_BRIEF")
-    good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
+    # # CLAHE Then Blur
+    # settings = ("FASTB CLAHE THEN BLUR", True, True, False, 1, "FAST_BRIEF")
+    # good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
 
-    # BLUR & CLAHE
-    settings = ("FASTB BLUR THEN CLAHE", True, True, True, 1, "FAST_BRIEF")
-    good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
+    # # BLUR & CLAHE
+    # settings = ("FASTB BLUR THEN CLAHE", True, True, True, 1, "FAST_BRIEF")
+    # good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
 
     # if not good_match:
     reductions = [0.75]# [0.5, 0.75, 1]
@@ -802,25 +804,25 @@ def template_matching(template, image, prev_roi, logger):
         logger.log(f"Start SIFT", level="INFO")
         cv2.destroyAllWindows() 
 
-        #CLAHE
-        settings = ("SIFT CLAHE", True, False, False, 1, "SIFT")
-        good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
+        # #CLAHE
+        # settings = ("SIFT CLAHE", True, False, False, 1, "SIFT")
+        # good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
 
-        # BLURRING
-        settings = ("SIFT BLUR", False, True, False, 1, "SIFT")
-        good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
+        # # BLURRING
+        # settings = ("SIFT BLUR", False, True, False, 1, "SIFT")
+        # good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
 
-        # CLAHE Then Blur
-        settings = ("SIFT CLAHE THEN BLUR", True, True, False, 1, "SIFT")
-        good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
+        # # CLAHE Then Blur
+        # settings = ("SIFT CLAHE THEN BLUR", True, True, False, 1, "SIFT")
+        # good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
 
-        # BLUR & CLAHE
-        settings = ("SIFT BLUR THEN CLAHE", True, True, True, 1, "SIFT")
-        good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
+        # # BLUR & CLAHE
+        # settings = ("SIFT BLUR THEN CLAHE", True, True, True, 1, "SIFT")
+        # good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
 
-        # NOTHING
-        settings = ("SIFT OG", False, False, False, 1, "SIFT")
-        good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
+        # # NOTHING
+        # settings = ("SIFT OG", False, False, False, 1, "SIFT")
+        # good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
     
     top_left, bottom_right = truetop_left, truebottom_right
     
@@ -918,6 +920,8 @@ def compare_imgs(old, new):
 
     plot_ssim_3d(ssim_hm)
 
+    return ssim_hm
+
 
 def ssim_test(template, full_image, top_left, bottom_right):
     translation = bottom_right[1] - top_left[1] + 3
@@ -928,7 +932,88 @@ def ssim_test(template, full_image, top_left, bottom_right):
 
     draw_image(full_image, "SSIM TEST", [(top_left, bottom_right), (ntl, nbr)], True)
 
-    compare_imgs(template, test_region_no_feature)
+     
+
+
+def perceptual_hash(image):
+    """Compute the perceptual hash (pHash) of an image."""
+    return imagehash.phash(Image.fromarray(image))
+
+def compute_phash_heatmap(large_image, small_image):
+    """
+    Compute perceptual hash (pHash) similarity at each position where 
+    the small image can slide over the large image.
+    """
+    gray_large, gray_small = to_gray(large_image), to_gray(small_image)
+
+    h_small, w_small = gray_small.shape
+    h_large, w_large = gray_large.shape
+
+    phash_map = np.zeros((h_large - h_small + 1, w_large - w_small + 1))
+
+    small_hash = perceptual_hash(gray_small)
+
+    for y in range(h_large - h_small + 1):
+        for x in range(w_large - w_small + 1):
+            window = gray_large[y:y + h_small, x:x + w_small]
+            window_hash = perceptual_hash(window)
+
+            # Compute normalized similarity (1 - Hamming distance)
+            similarity = 1 - (small_hash - window_hash) / len(small_hash.hash)**2
+            phash_map[y, x] = similarity  # Store similarity score
+
+    return phash_map
+
+def plot_phash_3d(phash_map):
+    """Plot perceptual hash similarity values as a 3D surface."""
+    fig = plt.figure(figsize=(10, 7))
+    ax = fig.add_subplot(111, projection='3d')
+
+    X = np.arange(phash_map.shape[1])
+    Y = np.arange(phash_map.shape[0])
+    X, Y = np.meshgrid(X, Y)
+
+    ax.plot_surface(X, Y, phash_map, cmap='viridis')
+    ax.set_xlabel('X (Sliding Window Position)')
+    ax.set_ylabel('Y (Sliding Window Position)')
+    ax.set_zlabel('pHash Similarity')
+    ax.set_title('pHash Similarity Map')
+
+    plt.show()
+
+def compare_imgs_phash(old, new):
+    larger, smaller = identify_larger_image(old, new)
+
+    smaller = crop_edges(smaller, crop_size=30)
+
+    phash_hm = compute_phash_heatmap(larger, smaller)
+
+    plot_phash_3d(phash_hm)
+
+def phash_test(template, full_image, top_left, bottom_right):
+    translation = bottom_right[1] - top_left[1] + 3
+    ntl = (top_left[0], top_left[1] + translation)
+    nbr = (bottom_right[0], bottom_right[1] + translation)
+
+    test_region_no_feature = full_image[int(nbr[1]):int(ntl[1]), int(ntl[0]):int(nbr[0])]
+
+    draw_image(full_image, "Phash TEST", [(top_left, bottom_right), (ntl, nbr)], True)
+
+    compare_imgs_phash(template, test_region_no_feature)
+
+
+def validate_ssim_match(ssim_map, threshold=0.8, min_prominence=0.1):
+    max_ssim = np.max(ssim_map)  # Highest similarity score
+    mean_ssim = np.mean(ssim_map)  # Average similarity score
+    std_ssim = np.std(ssim_map)  # Spread of values
+
+    # Define match criteria: Peak significantly higher than the average
+    peak_strength = (max_ssim - mean_ssim) / (std_ssim + 1e-6)  # Avoid division by zero
+
+    if max_ssim > threshold and peak_strength > 3:  # Peak is strong and distinct
+        return True  # Correct match
+    else:
+        return False  # Incorrect match
 
 
 def process_next_image(image_path, img_name, output_folder, logger):
@@ -969,13 +1054,17 @@ def process_next_image(image_path, img_name, output_folder, logger):
     # Splice number of rows by y value of points. Splice number of columns by x value of points.
     cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
-    compare_imgs(old_cropped_image, cropped_image)
+    # compare_imgs(old_cropped_image, cropped_image)
+    # ssim_hm = ssim_test(old_cropped_image, image, top_left, bottom_right)
+    # logger.log(f"Valid Match: {validate_ssim_match(ssim_hm)}")
 
-    # To show test makes sense.
-    ssim_test(old_cropped_image, image, top_left, bottom_right)
+    # logger.log(f"Drawing Cropped Image. Shape of cropped image: {cropped_image.shape}")
+    # draw_image(cropped_image, "Cropped Image")
 
-    logger.log(f"Drawing Cropped Image. Shape of cropped image: {cropped_image.shape}")
-    draw_image(cropped_image, "Cropped Image")
+    # compare_imgs_phash(old_cropped_image, cropped_image)
+    # phash_test(old_cropped_image, image, top_left, bottom_right)
+    # logger.log(f"Drawing Cropped Image. Shape of cropped image: {cropped_image.shape}")
+    # draw_image(cropped_image, "Cropped Image")
 
     # TODO: Adding buffer for fast matches, create pyramid of a certain amount of levels
     # ctop_left, cbottom_right = add_buffer_to_template(image, 31, 31, ctop_left, cbottom_right)
