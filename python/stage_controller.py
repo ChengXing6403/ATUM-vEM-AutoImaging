@@ -25,6 +25,8 @@ import numpy as np
 from RoiIdentEllPoly import displayAcquisition_ROI
 from RoiIdentEllPoly import Normalize_Scale
 
+from gui_main import open_roi_ui
+
 
 G_CLIENT_ID = Rh.GenerateNewClientId()
 metaData = []
@@ -1230,6 +1232,10 @@ def main():
 
             # print("Processing first image...")
             if dir_size(output_folder) == 0:
+                ext = cv2.imread(os.path.join(overview_folder, overview_images_list[0]))
+                params = open_roi_ui(ext)
+                print("User Settings:", params)
+
                 jsons_geo = process_first_image(os.path.join(overview_folder, overview_images_list[0]), overview_images_list[0], output_folder, logger)
                 fjson = cordConversion_normalized_to_real(jsons_geo)
                 print(json.dumps(fjson, indent=4))
