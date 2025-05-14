@@ -10,8 +10,14 @@ class ROIUI:
         self.master.title("Microscope ROI UI")
         self.params = {}
 
-        self.tk_image = ImageTk.PhotoImage(pil_image.resize((400, 400)))
-        self.canvas = tk.Canvas(master, width=400, height=400)
+        pil_image = pil_image.copy()
+        target_height = 600
+        aspect_ratio = pil_image.width / pil_image.height
+        target_width = int(target_height * aspect_ratio)
+        pil_image_resized = pil_image.resize((target_width, target_height), Image.LANCZOS)
+
+        self.tk_image = ImageTk.PhotoImage(pil_image_resized)
+        self.canvas = tk.Canvas(master, width=target_width, height=target_height)
         self.canvas.pack(side=tk.LEFT)
         self.canvas.create_image(0, 0, anchor=tk.NW, image=self.tk_image)
         self.canvas.bind("<Button-1>", self.get_template_coords)
@@ -85,6 +91,9 @@ class ROIUI:
         self.master.destroy()
 
 def open_roi_ui(pil_img):
+    if isinstance(pil_img, np.ndarray):
+        pil_img = Image.fromarray(pil_img)
+        
     root = tk.Tk()
     app = ROIUI(root, pil_img)
     root.mainloop()
