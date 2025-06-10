@@ -22,7 +22,7 @@ class PersistentMonitorUI:
         self.root.title("Microscope Persistent Monitor")
         self.root.geometry("1300x750")
 
-        self.current_section = 0
+        self.current_section = 1
         self.display_modes = ["overview", "bbox", "match", "acquired"]
         self.display_mode = tk.StringVar(value=self.display_modes[0])
         self.image_label = None
@@ -37,6 +37,19 @@ class PersistentMonitorUI:
         self.root.bind("<Down>", self.cycle_display_mode_down)
         self.root.bind("<Left>", self.cycle_section_left)
         self.root.bind("<Right>", self.cycle_section_right)
+
+    def refresh_data(self):
+        self.section_count = self.detect_sections()
+        self.section_slider.config(to=self.section_count)
+
+        # Clamp current section if needed
+        if self.current_section > self.section_count:
+            self.current_section = self.section_count
+        elif self.current_section < 1:
+            self.current_section = 1
+
+        self.section_slider.set(self.current_section)
+        self.render_image()
 
 
     def detect_sections(self):
@@ -179,7 +192,7 @@ class PersistentMonitorUI:
         # --- Section Navigation ---
         row = 0
         tk.Label(right_frame, text="Section #").pack()
-        self.section_slider = tk.Scale(right_frame, from_=0, to=self.section_count - 1, orient=tk.HORIZONTAL,
+        self.section_slider = tk.Scale(right_frame, from_=1, to=self.section_count, orient=tk.HORIZONTAL,
                                        command=self.update_section)
         self.section_slider.pack(fill="x")
 
@@ -190,7 +203,11 @@ class PersistentMonitorUI:
         self.view_dropdown.pack(fill="x")
 
         # --- Clear Button ---
-        ttk.Button(right_frame, text="Clear Data Folders", command=self.clear_datamanagement).pack(pady=10)
+        button_frame = tk.Frame(right_frame)
+        button_frame.pack(pady=10, fill="x")
+
+        ttk.Button(button_frame, text="Refresh", command=self.refresh_data).pack(side=tk.LEFT, expand=True, fill="x", padx=(0, 5))
+        ttk.Button(button_frame, text="Clear Data Folders", command=self.clear_datamanagement).pack(side=tk.LEFT, expand=True, fill="x", padx=(5, 0))
 
         # --- Image Display ---
         self.image_label = tk.Label(left_frame)
@@ -215,14 +232,18 @@ class PersistentMonitorUI:
     def cycle_section_left(self, event=None):
         if self.section_count == 0:
             return
-        self.current_section = (self.current_section - 1) % self.section_count
+        self.current_section -= 1
+        if self.current_section < 1:
+            self.current_section = self.section_count
         self.section_slider.set(self.current_section)
         self.render_image()
 
     def cycle_section_right(self, event=None):
         if self.section_count == 0:
             return
-        self.current_section = (self.current_section + 1) % self.section_count
+        self.current_section += 1
+        if self.current_section > self.section_count:
+            self.current_section = 1
         self.section_slider.set(self.current_section)
         self.render_image()
 

@@ -21,8 +21,6 @@ from RoiIdentEllPoly import displayAcquisition_ROI, Normalize_Scale
 import scipy.ndimage as ndimage
 import itertools
 
-from gui_main import open_roi_ui
-
 G_CLIENT_ID = Rh.GenerateNewClientId()
 metaData = []
 
@@ -374,7 +372,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
 
     draw_keypoints(img1, f"{feature_detector}fortemplate with {name}", kp1_full)
     draw_keypoints(img2, f"{feature_detector}foroverview with {name}", kp2_full)
-    draw_matches(img1, f"{feature_detector}formatches with {name}", kp1_full, img2, kp2_full, section_number, matches)
+    draw_matches(img1, f"{feature_detector}formatches with {name}", kp1_full, img2, kp2_full, matches, section_number)
 
     return ntl, nbr, good_match, translation, data
 
@@ -757,7 +755,7 @@ def test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logg
         if blur_flag:
             template, image = apply_gaussian_blur(template), apply_gaussian_blur(image)
 
-    top_left, bottom_right, good_match, translation, data = stitch_images(template, image, name, prev_roi, scale_factor, detector, 0, logger)
+    top_left, bottom_right, good_match, translation, data = stitch_images(template, image, name, prev_roi, scale_factor, detector, logger, 0)
     matching_metrics = get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
 
     logger.log("CLAHE", level="INFO")
@@ -792,7 +790,7 @@ def template_matching(template, image, prev_roi, section_number, logger):
     # TODO: changing scale can cause some error
     # TODO: Fast breif computes features with some smaller boundry
     name = "FASTB OG"
-    top_left, bottom_right, good_match, translation, data = stitch_images(template, image, name, prev_roi, 1, "FAST_BRIEF", section_number, logger)
+    top_left, bottom_right, good_match, translation, data = stitch_images(template, image, name, prev_roi, 1, "FAST_BRIEF", logger, section_number)
     
     # Assume the FAST match is correct, in bounds. This is to create metrics
     truetop_left, truebottom_right = top_left, bottom_right
@@ -1291,10 +1289,6 @@ def main():
 
             # print("Processing first image...")
             if dir_size(output_folder) == 0:
-                ext = cv2.imread(os.path.join(overview_folder, overview_images_list[0]))
-                params = open_roi_ui(ext)
-                print("User Settings:", params)
-
                 jsons_geo = process_first_image(os.path.join(overview_folder, overview_images_list[0]), overview_images_list[0], output_folder, section_number, logger)
                 fjson = cordConversion_normalized_to_real(jsons_geo)
                 print(json.dumps(fjson, indent=4))
