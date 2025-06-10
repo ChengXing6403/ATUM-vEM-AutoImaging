@@ -41,7 +41,6 @@ colours = [
     (0, 128, 128)     # Dark Yellow
 ]
 
-# TODO: Will be moved to GUI when ready.
 EDGETHRESHOLD = 1000
 BUFFERBYPIXEL = 50
 BUFFER4WIDTHHEIGTPERCENTAGE = 0.2
@@ -49,7 +48,37 @@ BUFFER4TRANSPERCENTAGE = 0.1
 NUMBEROFSECTIONSTOCHECK = 5
 AREAPERCENTAGEGOODENOUGH = 0.5
 
-FOV = 100
+
+def load_params_from_ui_format(params_path):
+    # Defaults matching your UI defaults (merged)
+    defaults = {
+        "overview_fov": 100,
+        "overview_pixelcount": 4000,
+        "overview_dwell": 4,
+        "roi_fov": 100,
+        "roi_pixelcount": 10000,
+        "roi_dwell": 4,
+        "buffer_width_percentage": 20,
+        "use_pyramids": False,
+        "sift_edgeThreshold": 10,
+        "sift_sigma": 1.6,
+        "sift_contrastThreshold": 0.04,
+        "sift_nOctaveLayers": 3,
+        # legacy or old keys for backward compatibility
+        "FOV": 100,
+        "edgeThreshold": 1000,
+        "contrastThreshold": 0.04,
+        "sigma": 1.6
+    }
+
+    if not os.path.exists(params_path):
+        return defaults
+    with open(params_path, "r") as f:
+        loaded = json.load(f)
+    for k, v in defaults.items():
+        if k not in loaded:
+            loaded[k] = v
+    return loaded
 
 class Logger:
     def __init__(self, file_name="logfile.txt", log_dir="logs"):
@@ -307,6 +336,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     translation = (0, 0)
     
     # Use defined detector to detect and compute key points and descriptors
+    SIFT_params = SIFT_PARAMS # Hard code to take settings from UI
     kp1_full, kp2_full, des1, des2, norm_type = compute_features_and_descriptors(gray1, gray2, feature_detector, scale_factor, logger, SIFT_params)
 
     data["Feature Detector"] = feature_detector
@@ -366,7 +396,7 @@ def load_features(feature_file):
 
 # Image display functions for testing and verification
 
-def draw_image(img, name, cords = None, bounding_box_flag = False):
+def draw_image(img, name, cords = None, bounding_box_flag = False, section_number = 0):
     """
     Helper to show images. Allows for specification of some rectangular box. Aspect ratio saved, based on 720 height
     """
@@ -392,13 +422,10 @@ def draw_image(img, name, cords = None, bounding_box_flag = False):
 
     # To save images
     if "BB" in name:
-        BB_img = f"C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\bbox_images\\{name}.tif"
+        BB_img = f"C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\bbox_images\\bbox_{section_number}.tif"
         cv2.imwrite(BB_img, rimg)
-    elif "QA" in name:
-        AQ_img = f"C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\Aquired_ROI\\{name}.tif"
-        cv2.imwrite(AQ_img, rimg)
     elif "MATCHES" in name:
-        MATCHES_img = f"C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\match_images\\{name}.tif"
+        MATCHES_img = f"C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\match_images\\match_{section_number}.tif"
         cv2.imwrite(MATCHES_img, rimg)
 
     # To show axis
@@ -427,7 +454,7 @@ def draw_matches(img1, name, kp1, img2, kp2, matches, section_number, max_matche
         display_matches = matches[:max_matches]
     matched_out = cv2.drawMatches(img1, kp1, img2, kp2, display_matches, None,
                                   flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS)
-    draw_image(matched_out, f"{name}_MATCHES_{section_number}")
+    draw_image(matched_out, f"{name}_MATCHES_{section_number}", cords = None, bounding_box_flag = False, section_number = section_number)
 
 
 # Coordinate conversion functions pixel <-> normalized -> real
@@ -498,7 +525,7 @@ def cordConversion_normalized_to_real(jsons_geo):
                 "Image": {
                     "Beam": {
                         "Name": "SEM",
-                        "Fov": {"Value": FOV, "Unit": "um"},
+                        "Fov": {"Value": FOVR, "Unit": "um"},
                         "ScanRotation": {"Value": 0, "Unit": "deg"}
                     },
                     "Geometries": []
@@ -522,10 +549,10 @@ def cordConversion_normalized_to_real(jsons_geo):
 
 
         # Convert to real-world units (microns)
-        real_x = offset_x * FOV
-        real_y = offset_y * FOV
-        real_w = width_val * FOV
-        real_h = height_val * FOV
+        real_x = offset_x * FOVR
+        real_y = offset_y * FOVR
+        real_w = width_val * FOVR
+        real_h = height_val * FOVR
 
         # Define the polygon
         rectangle = {
@@ -572,8 +599,8 @@ def cordConversion_normalized_to_real(jsons_geo):
     real_coordinates["StackImage"]["Settings"]["Image"]["Protocol"] = {
         "Id": "",
         "SimpleImagingContext": {
-            "Dwell": {"Unit": "us", "Value": 4},
-            "PixelCount": 10000
+            "Dwell": {"Unit": "us", "Value": DWELLR},
+            "PixelCount": PIXELCR
         }
     }
 
@@ -637,7 +664,7 @@ def process_first_image(image_path, img_name, output_folder, section_number, log
         cropped_image = image[int(bottom_right[1]):int(top_left[1]), int(top_left[0]):int(bottom_right[0])]
 
         logger.log("Drawing Image with Matched Box.", level="INFO")
-        draw_image(image, f"BB_{section_number}", [(top_left, bottom_right)], True)
+        draw_image(image, f"BB_{section_number}", [(top_left, bottom_right)], True, section_number)
 
         draw_image(cropped_image, "Cropped Image")
 
@@ -1052,7 +1079,7 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
         return []
 
     logger.log("Drawing Image with Matched Box.", level="INFO")
-    draw_image(image, f"BB_{section_number}", [(top_left, bottom_right)], True)
+    draw_image(image, f"BB_{section_number}", [(top_left, bottom_right)], True, section_number)
 
     ctop_left = closest_valid_point(image, top_left)
     cbottom_right = closest_valid_point(image, bottom_right)
@@ -1142,14 +1169,14 @@ def handle_first_iteration(logger):
                 "Image": {
                     "Beam": {
                         "Name": "SEM",
-                        "Fov": {"Value": FOV, "Unit": "um"},
+                        "Fov": {"Value": FOVO, "Unit": "um"},
                         "ScanRotation": {"Value": 0, "Unit": "deg"}
                     },
                     "Protocol": {
                         "Id": "",
                         "SimpleImagingContext": {
-                            "Dwell": {"Unit": "us", "Value": 4},
-                            "PixelCount": 4000
+                            "Dwell": {"Unit": "us", "Value": DWELLO},
+                            "PixelCount": PIXELCO
                         }
                     }
                 },
@@ -1183,14 +1210,39 @@ def main():
     image_id = sys.argv[1]  # First argument after script name
     iteration = int(sys.argv[2])
 
-    overview_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\overview_images"
-    output_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\templates_and_metadata"
-    AQoutput_folder = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\Aquired_ROI"
-    log_output_file = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\logs"
+    BASE = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement"
+    overview_folder = f"{BASE}\\overview_images"
+    output_folder = f"{BASE}\\templates_and_metadata"
+    AQoutput_folder = f"{BASE}\\Aquired_ROI"
+    log_output_file = f"{BASE}\\logs"
+    bboxes_folder = f"{BASE}\\bbox_images"
+    matches_folder = f"{BASE}\\match_images"
 
     logger = Logger(file_name="logs.txt", log_dir= log_output_file)
     logger.log(f"Program Started")
     logger.log(f"Processing iteration {iteration} with image ID {image_id}")
+
+    
+    params_path = os.path.join(BASE, "params.json")
+    params = load_params_from_ui_format(params_path)
+
+    global BUFFER4WIDTHHEIGTPERCENTAGE, FOVO, DWELLO, PIXELCO, FOVR, DWELLR, PIXELCR, SIFT_PARAMS
+
+    # Map UI param names to your internal variable names:
+    BUFFER4WIDTHHEIGTPERCENTAGE = params.get("buffer_width_percentage", 20) / 100.0  # convert % to fraction
+    FOVO = params.get("overview_fov", 100)
+    DWELLO = params.get("overview_pixelcount", 100)
+    PIXELCO = params.get("overview_dwell", 100)
+
+    FOVR = params.get("roi_fov", 100)
+    DWELLR = params.get("roi_pixelcount", 100)
+    PIXELCR = params.get("roi_dwell", 100)
+    SIFT_PARAMS = {
+        "edgeThreshold": params.get("sift_edgeThreshold", 10),
+        "sigma": params.get("sift_sigma", 1.6),
+        "contrastThreshold": params.get("sift_contrastThreshold", 0.04),
+        "nOctaveLayers": params.get("sift_nOctaveLayers", 3)
+    }
 
     if iteration == 0:
         # First iteration: Move stage and request an overview image
@@ -1204,6 +1256,8 @@ def main():
             os.makedirs(overview_folder, exist_ok=True)
             os.makedirs(AQoutput_folder, exist_ok=True)
             os.makedirs(output_folder, exist_ok=True)
+            os.makedirs(bboxes_folder, exist_ok=True)
+            os.makedirs(matches_folder, exist_ok=True)
         else:
             logger.log("No image ID provided.")
 
@@ -1228,7 +1282,7 @@ def main():
             # os.makedirs(output_folder, exist_ok=True)
 
             # Second iteration: Analyze overview image and request ROI imaging
-            cv2.imwrite(os.path.join(overview_folder, f"tif_{(dir_size(output_folder) // 2) + 1}.tif"), imagei)
+            cv2.imwrite(os.path.join(overview_folder, f"overview_{section_number}.tif"), imagei)
             overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
 
             if not overview_images_list:
@@ -1268,7 +1322,7 @@ def main():
                     }
                 }
 
-                aq_path = os.path.join(AQoutput_folder, f"aq_{overview_images_list[-1]}")
+                aq_path = os.path.join(AQoutput_folder, f"acquired_{section_number}.tif")
                 cv2.imwrite(aq_path, imagei)
             else:
                 logger.log("Something went wrong.")

@@ -12,7 +12,8 @@ overview_folder = os.path.join(BASE, "overview_images")
 acquired_folder = os.path.join(BASE, "Aquired_ROI")
 match_folder = os.path.join(BASE, "match_images")
 bbox_folder = os.path.join(BASE, "bbox_images")
-params_path = os.path.join(BASE, "templates_and_metadata", "params.json")
+meta_folder =  os.path.join(BASE, "templates_and_metadata")
+params_path = os.path.join(BASE, "params.json")
 
 # --- UI Class ---
 class PersistentMonitorUI:
@@ -22,110 +23,212 @@ class PersistentMonitorUI:
         self.root.geometry("1300x750")
 
         self.current_section = 0
-        self.display_mode = tk.StringVar(value="overview")
+        self.display_modes = ["overview", "bbox", "match", "acquired"]
+        self.display_mode = tk.StringVar(value=self.display_modes[0])
         self.image_label = None
 
         self.params = self.load_params()
         self.section_count = self.detect_sections()
+        self.entries = {}  # For param inputs
+        self.use_pyramids_var = tk.BooleanVar()
         self.setup_ui()
 
+        self.root.bind("<Up>", self.cycle_display_mode_up)
+        self.root.bind("<Down>", self.cycle_display_mode_down)
+        self.root.bind("<Left>", self.cycle_section_left)
+        self.root.bind("<Right>", self.cycle_section_right)
+
+
     def detect_sections(self):
-        return len([f for f in os.listdir(overview_folder) if f.endswith(('.png', '.jpg'))])
+        return len([f for f in os.listdir(overview_folder) if f.endswith(('.png', '.jpg', '.tif'))])
 
     def load_params(self):
+        # Provide defaults for all ROIUI + old params
+        defaults = {
+            "overview_fov": 100,
+            "overview_pixelcount": 4000,
+            "overview_dwell": 4,
+            "roi_fov": 100,
+            "roi_pixelcount": 10000,
+            "roi_dwell": 4,
+            "buffer_width_percentage": 20,
+            "use_pyramids": False,
+            "sift_edgeThreshold": 10,
+            "sift_sigma": 1.6,
+            "sift_contrastThreshold": 0.04,
+            "sift_nOctaveLayers": 3,
+            # Also keep old params keys for backward compatibility
+            "FOV": 100,
+            "edgeThreshold": 1000,
+            "contrastThreshold": 0.04,
+            "sigma": 1.6
+        }
         if not os.path.exists(params_path):
-            return {"FOV": 100, "edgeThreshold": 1000, "contrastThreshold": 0.04, "sigma": 1.6}
+            return defaults
         with open(params_path, "r") as f:
-            return json.load(f)
+            loaded = json.load(f)
+        # Merge loaded with defaults to fill missing keys
+        for k, v in defaults.items():
+            if k not in loaded:
+                loaded[k] = v
+        return loaded
 
     def save_params(self):
         try:
+            # Update params from entries
             for key, entry in self.entries.items():
-                val = float(entry.get()) if '.' in entry.get() else int(entry.get())
-                self.params[key] = val
+                val = entry.get()
+                # Determine if float or int
+                if '.' in val or 'e' in val.lower():
+                    self.params[key] = float(val)
+                else:
+                    self.params[key] = int(val)
+            # Update BooleanVar separately
+            self.params["use_pyramids"] = self.use_pyramids_var.get()
+
             with open(params_path, "w") as f:
                 json.dump(self.params, f, indent=4)
             messagebox.showinfo("Saved", "Parameters saved successfully.")
         except ValueError:
             messagebox.showerror("Invalid Input", "Ensure all values are numeric.")
+
     
     def clear_datamanagement(self):
         confirm = messagebox.askyesno("Confirm", "Are you sure you want to delete all data folders (except logs)?")
         if not confirm:
             return
 
-        for filename in os.listdir(BASE):
-            file_path = os.path.join(BASE, filename)
-            if filename == "logs":
-                continue
-            if os.path.isfile(file_path) or os.path.islink(file_path):
-                os.remove(file_path)
-            elif os.path.isdir(file_path):
-                for root, dirs, files in os.walk(file_path, topdown=False):
-                    for name in files:
-                        os.remove(os.path.join(root, name))
-                    for name in dirs:
-                        os.rmdir(os.path.join(root, name))
-                os.rmdir(file_path)
+        folders_to_clear = [overview_folder, acquired_folder, match_folder, bbox_folder, meta_folder]
 
-        # Recreate empty folders
-        for folder in [overview_folder, acquired_folder, match_folder, bbox_folder,
-                       os.path.join(BASE, "templates_and_metadata")]:
-            os.makedirs(folder, exist_ok=True)
+        for folder in folders_to_clear:
+            if os.path.exists(folder):
+                for root, dirs, files in os.walk(folder):
+                    for file in files:
+                        try:
+                            os.remove(os.path.join(root, file))
+                        except Exception as e:
+                            print(f"Error removing file {file}: {e}")
+                    for dir in dirs:
+                        try:
+                            os.rmdir(os.path.join(root, dir))
+                        except Exception as e:
+                            print(f"Error removing directory {dir}: {e}")
+
+        # Don't delete templates_and_metadata or recreate folders since we're just emptying existing folders
 
         self.section_count = 0
         self.section_slider.config(to=0)
-        self.canvas.delete("all")
-        self.canvas.create_text(350, 350, text="Folders cleared", fill="gray", font=("Arial", 16))
-        messagebox.showinfo("Done", "All data folders cleared (except logs).")
+        self.image_label.config(image='', text="Folders cleared", fg="gray")
+        messagebox.showinfo("Done", "Data folders cleared (except logs).")
+
 
 
     def setup_ui(self):
         left_frame = tk.Frame(self.root)
-        left_frame.pack(side=tk.LEFT, padx=10, pady=10)
+        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=10, pady=10)
 
-        right_frame = tk.Frame(self.root)
-        right_frame.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True, padx=10, pady=10)
+        right_frame = tk.Frame(self.root, width=300)
+        right_frame.pack(side=tk.RIGHT, fill=tk.Y, padx=10, pady=10)
+        right_frame.pack_propagate(False)
 
-        # --- Parameter Entries ---
-        self.entries = {}
-        row = 0
-        for label, key in [("FOV (um):", "FOV"), ("Edge Threshold:", "edgeThreshold"),
-                           ("Contrast Threshold:", "contrastThreshold"), ("Sigma:", "sigma")]:
-            tk.Label(right_frame, text=label).grid(row=row, column=0, sticky=tk.W)
-            e = tk.Entry(right_frame)
-            e.insert(0, str(self.params.get(key, "")))
-            e.grid(row=row, column=1)
-            self.entries[key] = e
-            row += 1
 
-        tk.Button(right_frame, text="Confirm", command=self.save_params).grid(row=row, column=0, columnspan=2, pady=10)
+        # --- Parameter Sections from ROIUI integrated here ---
+
+        def make_section(parent, title):
+            frame = ttk.LabelFrame(parent, text=title)
+            frame.pack(fill="x", pady=5)
+            return frame
+
+        def make_param_input(parent, label, key):
+            row = ttk.Frame(parent)
+            row.pack(fill="x", pady=2)
+            ttk.Label(row, text=label).pack(side=tk.LEFT)
+            entry = ttk.Entry(row)
+            entry.insert(0, str(self.params.get(key, "")))
+            entry.pack(side=tk.RIGHT, expand=True, fill="x")
+            self.entries[key] = entry
+
+        # Overview Params
+        overview_frame = make_section(right_frame, "Overview Image Parameters")
+        make_param_input(overview_frame, "FOV (μm)", "overview_fov")
+        make_param_input(overview_frame, "Pixel Count", "overview_pixelcount")
+        make_param_input(overview_frame, "Dwell Time (μs)", "overview_dwell")
+
+        # ROI Params
+        roi_frame = make_section(right_frame, "ROI Image Parameters")
+        make_param_input(roi_frame, "FOV (μm)", "roi_fov")
+        make_param_input(roi_frame, "Pixel Count", "roi_pixelcount")
+        make_param_input(roi_frame, "Dwell Time (μs)", "roi_dwell")
+
+        # Misc Settings
+        misc_frame = make_section(right_frame, "Other Settings")
+        make_param_input(misc_frame, "Buffer % Width/Height", "buffer_width_percentage")
+        self.use_pyramids_var.set(self.params.get("use_pyramids", False))
+        ttk.Checkbutton(misc_frame, text="Use Pyramids", variable=self.use_pyramids_var).pack(anchor="w")
+
+        # SIFT Params
+        sift_frame = make_section(right_frame, "SIFT Parameters")
+        make_param_input(sift_frame, "Edge Threshold", "sift_edgeThreshold")
+        make_param_input(sift_frame, "Sigma", "sift_sigma")
+        make_param_input(sift_frame, "Contrast Threshold", "sift_contrastThreshold")
+        make_param_input(sift_frame, "Octave Layers", "sift_nOctaveLayers")
+
+        # --- Confirm Save Button ---
+        ttk.Button(right_frame, text="Confirm", command=self.save_params).pack(pady=10)
 
         # --- Section Navigation ---
-        tk.Label(right_frame, text="Section #").grid(row=row+1, column=0)
+        row = 0
+        tk.Label(right_frame, text="Section #").pack()
         self.section_slider = tk.Scale(right_frame, from_=0, to=self.section_count - 1, orient=tk.HORIZONTAL,
                                        command=self.update_section)
-        self.section_slider.grid(row=row+1, column=1)
+        self.section_slider.pack(fill="x")
 
         # --- View Selection ---
-        tk.Label(right_frame, text="Display Mode").grid(row=row+2, column=0)
+        tk.Label(right_frame, text="Display Mode").pack()
         view_opts = ["overview", "bbox", "match", "acquired"]
         self.view_dropdown = ttk.OptionMenu(right_frame, self.display_mode, view_opts[0], *view_opts, command=lambda _: self.render_image())
-        self.view_dropdown.grid(row=row+2, column=1, sticky=tk.EW)
+        self.view_dropdown.pack(fill="x")
+
+        # --- Clear Button ---
+        ttk.Button(right_frame, text="Clear Data Folders", command=self.clear_datamanagement).pack(pady=10)
 
         # --- Image Display ---
         self.image_label = tk.Label(left_frame)
         self.image_label.pack()
 
-        ttk.Button(right_frame, text="Clear Data Folders", command=self.clear_datamanagement).pack(pady=10)
+        self.render_image()
+    
+    def cycle_display_mode_up(self, event=None):
+        idx = self.display_modes.index(self.display_mode.get())
+        idx = (idx + 1) % len(self.display_modes)
+        self.display_mode.set(self.display_modes[idx])
+        self.view_dropdown.set_menu(self.display_modes[idx], *self.display_modes)
+        self.render_image()
 
+    def cycle_display_mode_down(self, event=None):
+        idx = self.display_modes.index(self.display_mode.get())
+        idx = (idx - 1) % len(self.display_modes)
+        self.display_mode.set(self.display_modes[idx])
+        self.view_dropdown.set_menu(self.display_modes[idx], *self.display_modes)
+        self.render_image()
+
+    def cycle_section_left(self, event=None):
+        if self.section_count == 0:
+            return
+        self.current_section = (self.current_section - 1) % self.section_count
+        self.section_slider.set(self.current_section)
+        self.render_image()
+
+    def cycle_section_right(self, event=None):
+        if self.section_count == 0:
+            return
+        self.current_section = (self.current_section + 1) % self.section_count
+        self.section_slider.set(self.current_section)
         self.render_image()
 
     def get_image_path(self):
         idx = self.current_section
         # to check
-        if display == "overview":
-            idx = idx * 2
         display = self.display_mode.get()
 
         folder_map = {
@@ -171,8 +274,7 @@ if __name__ == "__main__":
     root.mainloop()
 
 
-# double check correct entry, all paramaters, turn off popups
-# if doesnt exist, ex matching, ignore image
+# turn off popups
 # read and set params. require img and AFS region logic.
 # docs and clean code
 
