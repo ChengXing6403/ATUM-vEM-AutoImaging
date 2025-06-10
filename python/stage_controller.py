@@ -9,24 +9,19 @@ from fix_imports import *
 import RhDmsUtils as Rh
 import grpc
 
-import os
-import json
+import os, sys, json, time
 import cv2
 import matplotlib.pyplot as plt
-from skimage.metrics import structural_similarity
-import scipy.ndimage as ndimage
-# import imagehash
-import sys
-import time
+import numpy as np
 from datetime import datetime
 from PIL import Image
+from skimage.metrics import structural_similarity
+from RoiIdentEllPoly import displayAcquisition_ROI, Normalize_Scale
+
+import scipy.ndimage as ndimage
 import itertools
-import numpy as np
-from RoiIdentEllPoly import displayAcquisition_ROI
-from RoiIdentEllPoly import Normalize_Scale
 
 from gui_main import open_roi_ui
-
 
 G_CLIENT_ID = Rh.GenerateNewClientId()
 metaData = []
@@ -51,7 +46,6 @@ EDGETHRESHOLD = 1000
 BUFFERBYPIXEL = 50
 BUFFER4WIDTHHEIGTPERCENTAGE = 0.2
 BUFFER4TRANSPERCENTAGE = 0.1
-
 NUMBEROFSECTIONSTOCHECK = 5
 AREAPERCENTAGEGOODENOUGH = 0.5
 
@@ -303,7 +297,7 @@ def compute_features_and_descriptors(gray1, gray2, feature_detector, scale_facto
 
 
 # template matching function
-def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, logger, SIFT_params = None):
+def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, logger, section_number, SIFT_params = None):
     """
     Stitches two images, img1 is the template, i.e. its already cropped
     """
@@ -350,7 +344,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
 
     draw_keypoints(img1, f"{feature_detector}fortemplate with {name}", kp1_full)
     draw_keypoints(img2, f"{feature_detector}foroverview with {name}", kp2_full)
-    draw_matches(img1, f"{feature_detector}formatches with {name}", kp1_full, img2, kp2_full, matches)
+    draw_matches(img1, f"{feature_detector}formatches with {name}", kp1_full, img2, kp2_full, section_number, matches)
 
     return ntl, nbr, good_match, translation, data
 
@@ -397,8 +391,15 @@ def draw_image(img, name, cords = None, bounding_box_flag = False):
     cv2.waitKey(0)
 
     # To save images
-    # a = f"C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\{name}.tif"
-    # cv2.imwrite(a, rimg)
+    if "BB" in name:
+        BB_img = f"C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\bbox_images\\{name}.tif"
+        cv2.imwrite(BB_img, rimg)
+    elif "QA" in name:
+        AQ_img = f"C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\Aquired_ROI\\{name}.tif"
+        cv2.imwrite(AQ_img, rimg)
+    elif "MATCHES" in name:
+        MATCHES_img = f"C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\match_images\\{name}.tif"
+        cv2.imwrite(MATCHES_img, rimg)
 
     # To show axis
     # plt.imshow(rimg)
@@ -414,7 +415,7 @@ def draw_keypoints(img, name, kp):
     draw_image(out, name)
 
 
-def draw_matches(img1, name, kp1, img2, kp2, matches, max_matches=50):
+def draw_matches(img1, name, kp1, img2, kp2, matches, section_number, max_matches=50):
     """
     Draw lines between matching keypoints in two images.
     max_matches to limit displayed matches for clarity.
@@ -426,7 +427,7 @@ def draw_matches(img1, name, kp1, img2, kp2, matches, max_matches=50):
         display_matches = matches[:max_matches]
     matched_out = cv2.drawMatches(img1, kp1, img2, kp2, display_matches, None,
                                   flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS)
-    draw_image(matched_out, name)
+    draw_image(matched_out, f"{name}_MATCHES_{section_number}")
 
 
 # Coordinate conversion functions pixel <-> normalized -> real
@@ -613,7 +614,7 @@ def cordConversion_pixel_to_normalized(image, tl, br):
 
 # template (ROI) matching
 
-def process_first_image(image_path, img_name, output_folder, logger):
+def process_first_image(image_path, img_name, output_folder, section_number, logger):
     """Process the first image with ROI selection."""
     image = cv2.imread(image_path)
     rois, scaling_factors, img = displayAcquisition_ROI("671a6ea12e87802ced00b7b1", None, None, "Overview", 1, image)
@@ -634,6 +635,9 @@ def process_first_image(image_path, img_name, output_folder, logger):
 
         # keypoints, descriptors = perform_sift_ROI(image, top_left, bottom_right)
         cropped_image = image[int(bottom_right[1]):int(top_left[1]), int(top_left[0]):int(bottom_right[0])]
+
+        logger.log("Drawing Image with Matched Box.", level="INFO")
+        draw_image(image, f"BB_{section_number}", [(top_left, bottom_right)], True)
 
         draw_image(cropped_image, "Cropped Image")
 
@@ -726,11 +730,11 @@ def test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logg
         if blur_flag:
             template, image = apply_gaussian_blur(template), apply_gaussian_blur(image)
 
-    top_left, bottom_right, good_match, translation, data = stitch_images(template, image, name, prev_roi, scale_factor, detector, logger)
+    top_left, bottom_right, good_match, translation, data = stitch_images(template, image, name, prev_roi, scale_factor, detector, 0, logger)
     matching_metrics = get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
 
     logger.log("CLAHE", level="INFO")
-    draw_image(image, f"Estimated BB for {name}", [(top_left, bottom_right)], True)
+    draw_image(image, f"Estimated BtstB for {name}", [(top_left, bottom_right)], True)
 
     ctop_left = closest_valid_point(image, top_left)
     cbottom_right = closest_valid_point(image, bottom_right)
@@ -753,7 +757,7 @@ def test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logg
 
 
 
-def template_matching(template, image, prev_roi, logger):
+def template_matching(template, image, prev_roi, section_number, logger):
     """
     Trys to match with FAST. If this doesn't work then we perform grid search to find 
     optimal parameters for SIFT
@@ -761,7 +765,7 @@ def template_matching(template, image, prev_roi, logger):
     # TODO: changing scale can cause some error
     # TODO: Fast breif computes features with some smaller boundry
     name = "FASTB OG"
-    top_left, bottom_right, good_match, translation, data = stitch_images(template, image, name, prev_roi, 1, "FAST_BRIEF", logger)
+    top_left, bottom_right, good_match, translation, data = stitch_images(template, image, name, prev_roi, 1, "FAST_BRIEF", section_number, logger)
     
     # Assume the FAST match is correct, in bounds. This is to create metrics
     truetop_left, truebottom_right = top_left, bottom_right
@@ -1018,7 +1022,7 @@ def validate_ssim_match(ssim_map, threshold=0.8, min_prominence=0.1):
         return False  # Incorrect match
 
 
-def process_next_image(image_path, img_name, output_folder, logger):
+def process_next_image(image_path, img_name, output_folder, section_number, logger):
     """Process subsequent images using SIFT stitching."""
     npz_files = sorted([f for f in os.listdir(output_folder) if f.startswith('metadata_') and f.endswith('.npz')])
     if not npz_files:
@@ -1041,14 +1045,14 @@ def process_next_image(image_path, img_name, output_folder, logger):
     old_cropped_image = cv2.imread(str(cropped_path))
     image = cv2.imread(str(image_path))
     
-    top_left, bottom_right = template_matching(old_cropped_image, image, prev_roi, logger)
+    top_left, bottom_right = template_matching(old_cropped_image, image, prev_roi, section_number, logger)
 
     if top_left is None or bottom_right is None:
         # error in stitching
         return []
 
     logger.log("Drawing Image with Matched Box.", level="INFO")
-    draw_image(image, "Estimated BB", [(top_left, bottom_right)], True)
+    draw_image(image, f"BB_{section_number}", [(top_left, bottom_right)], True)
 
     ctop_left = closest_valid_point(image, top_left)
     cbottom_right = closest_valid_point(image, bottom_right)
@@ -1158,14 +1162,14 @@ def handle_first_iteration(logger):
     print(json.dumps(response, indent=4))  # Returning JSON output
 
 
-def handle_QA(image, logger):
+def handle_QA(image, section_number, logger):
     """
     Handles quality check (QA) and progressive imaging sequences.
     """
     logger.log(f"Performing QA or progressive imaging on image.")
 
     # Placeholder for QA check
-    draw_image(image, "QA Image")
+    draw_image(image, f"QA_{section_number}")
     is_image_good = True
 
     return is_image_good
@@ -1203,6 +1207,7 @@ def main():
         else:
             logger.log("No image ID provided.")
 
+        section_number = (dir_size(output_folder) // 2) + 1
         if iteration == 1:
             # own_data = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement"
             # for filename in os.listdir(own_data):
@@ -1236,13 +1241,13 @@ def main():
                 params = open_roi_ui(ext)
                 print("User Settings:", params)
 
-                jsons_geo = process_first_image(os.path.join(overview_folder, overview_images_list[0]), overview_images_list[0], output_folder, logger)
+                jsons_geo = process_first_image(os.path.join(overview_folder, overview_images_list[0]), overview_images_list[0], output_folder, section_number, logger)
                 fjson = cordConversion_normalized_to_real(jsons_geo)
                 print(json.dumps(fjson, indent=4))
             else:
                 # TODO: make sure this actually points to the correct image
                 overview_images_list = overview_images_list[1:]  # Skip the first file
-                jsons_geo = process_next_image(os.path.join(overview_folder, overview_images_list[-1]), overview_images_list[-1], output_folder, logger)
+                jsons_geo = process_next_image(os.path.join(overview_folder, overview_images_list[-1]), overview_images_list[-1], output_folder, section_number, logger)
                 fjson = cordConversion_normalized_to_real(jsons_geo)
                 print(json.dumps(fjson, indent=4))
 
@@ -1251,7 +1256,7 @@ def main():
             # Further iterations: Perform QA or progressive imaging. Assume first image is in focus
             overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
 
-            good_image_flag = handle_QA(imagei, logger)
+            good_image_flag = handle_QA(imagei, section_number, logger)
             if good_image_flag:
                 logger.log("Allgood.")
                 response = {
