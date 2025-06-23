@@ -70,7 +70,7 @@ RUN_AF_JSON = {
                             "Offset": {
                                 "X": {
                                     "Unit": "m",
-                                    "Value": 0
+                                    "Value": 0.0
                                 },
                                 "Y": {
                                     "Unit": "m",
