@@ -46,6 +46,67 @@ BUFFER4TRANSPERCENTAGE = 0.1
 NUMBEROFSECTIONSTOCHECK = 5
 AREAPERCENTAGEGOODENOUGH = 0.5
 
+RUN_AF_JSON = {
+    "Status": {
+        "Command": "Continue"
+    },
+    "AutoFocus": {
+        "StackName": "Af",
+        "Settings": {
+            "Shape": {
+                "Beam": {
+                    "Name": "SEM"
+                },
+                "Probe": {
+                    "Id": "Do not change"
+                },
+                "Geometries": [
+                    {
+                        "Rectangle": {
+                            "Rotation": {
+                                "Unit": "deg",
+                                "Value": 0.0
+                            },
+                            "Offset": {
+                                "X": {
+                                    "Unit": "m",
+                                    "Value": 0
+                                },
+                                "Y": {
+                                    "Unit": "m",
+                                    "Value": 0.0
+                                }
+                            },
+                            "Width": {
+                                "Unit": "m",
+                                "Value": 10E-6
+                            },
+                            "Height": {
+                                "Unit": "m",
+                                "Value": 10E-6
+                            }
+                        }
+                    }
+                ]
+            },
+            "Apply": True,
+            "AutofocusSettings": {
+                "MaxAttempts": 3,
+                "HalfRange": {
+                    "Unit": "m",
+                    "Value": 1E-5
+                },
+                "Step": {
+                    "Unit": "m",
+                    "Value": 3E-6
+                },
+                "Mode": "Explicit"
+            }
+        }
+    }
+}
+
+
 
 def load_params_from_ui_format(params_path):
     # Defaults matching your UI defaults (merged)
@@ -1334,7 +1395,38 @@ def main():
             print(json.dumps(response, indent=4))  # Returning JSON output
         else:
             logger.log("Unexpected iteration number received.")
-    
+
+        autofocus_flag_path = os.path.join(BASE, "autofocus_flag.txt")
+        autofocus_json_path = os.path.join(BASE, "last_autofocus_output.json")
+        runas_json_path = os.path.join(BASE, "RunAs.json")
+
+        if os.path.exists(autofocus_flag_path):
+            with open(autofocus_flag_path, "r") as f:
+                autofocus_flag = f.read().strip()
+        else:
+            autofocus_flag = "0"
+
+        if autofocus_flag == "0":
+            # Autofocus not yet run — print RunAs.json, save fjson, set flag
+            with open(autofocus_json_path, "w") as f:
+                json.dump(fjson, f, indent=4)
+
+            with open(autofocus_flag_path, "w") as f:
+                f.write("1")
+
+            print(json.dumps(RUN_AF_JSON, indent=4))
+        else:
+            if os.path.exists(autofocus_json_path):
+                with open(autofocus_json_path, "r") as f:
+                    saved_fjson = json.load(f)
+                print(json.dumps(saved_fjson, indent=4))
+            else:
+                logger.log("Warning: Flag is set but no saved fjson found.")
+                print(json.dumps({"Status": {"Command": "Error", "Messages": ["Missing saved autofocus output"]}}, indent=4))
+
+            with open(autofocus_flag_path, "w") as f:
+                f.write("0")
+
     logger.log("Program ended.")
 
 
