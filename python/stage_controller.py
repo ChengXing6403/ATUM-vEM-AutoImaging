@@ -1324,6 +1324,9 @@ def main():
 
         skipp = 1
 
+        autofocus_flag_path = os.path.join(BASE, "autofocus_flag.txt")
+        autofocus_json_path = os.path.join(BASE, "last_autofocus_output.json")
+
         if os.path.exists(autofocus_flag_path):
             with open(autofocus_flag_path, "r") as f:
                 autofocus_flag = f.read().strip()
@@ -1406,8 +1409,6 @@ def main():
         else:
             logger.log("Unexpected iteration number received.")
 
-        autofocus_flag_path = os.path.join(BASE, "autofocus_flag.txt")
-        autofocus_json_path = os.path.join(BASE, "last_autofocus_output.json")
         # runas_json_path = os.path.join(BASE, "RunAs.json")
 
         if os.path.exists(autofocus_flag_path):
