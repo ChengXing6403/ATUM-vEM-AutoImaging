@@ -1321,6 +1321,15 @@ def main():
             logger.log("No image ID provided.")
 
         section_number = (dir_size(output_folder) // 2) + 1
+
+        skipp = 1
+
+        if os.path.exists(autofocus_flag_path):
+            with open(autofocus_flag_path, "r") as f:
+                autofocus_flag = f.read().strip()
+                if autofocus_flag == "1":
+                    skipp = 0
+
         if iteration == 1:
             # own_data = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement"
             # for filename in os.listdir(own_data):
@@ -1341,24 +1350,25 @@ def main():
             # os.makedirs(output_folder, exist_ok=True)
 
             # Second iteration: Analyze overview image and request ROI imaging
-            cv2.imwrite(os.path.join(overview_folder, f"overview_{section_number}.tif"), imagei)
-            overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
+            if skipp:
+                cv2.imwrite(os.path.join(overview_folder, f"overview_{section_number}.tif"), imagei)
+                overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
 
-            if not overview_images_list:
-                print("No images found in input folder.")
-                return
+                if not overview_images_list:
+                    print("No images found in input folder.")
+                    return
 
-            # print("Processing first image...")
-            if dir_size(output_folder) == 0:
-                jsons_geo = process_first_image(os.path.join(overview_folder, overview_images_list[0]), overview_images_list[0], output_folder, section_number, logger)
-                fjson = cordConversion_normalized_to_real(jsons_geo)
-                print(json.dumps(fjson, indent=4))
-            else:
-                # TODO: make sure this actually points to the correct image
-                overview_images_list = overview_images_list[1:]  # Skip the first file
-                jsons_geo = process_next_image(os.path.join(overview_folder, overview_images_list[-1]), overview_images_list[-1], output_folder, section_number, logger)
-                fjson = cordConversion_normalized_to_real(jsons_geo)
-                print(json.dumps(fjson, indent=4))
+                # print("Processing first image...")
+                if dir_size(output_folder) == 0:
+                    jsons_geo = process_first_image(os.path.join(overview_folder, overview_images_list[0]), overview_images_list[0], output_folder, section_number, logger)
+                    fjson = cordConversion_normalized_to_real(jsons_geo)
+                    # print(json.dumps(fjson, indent=4))
+                else:
+                    # TODO: make sure this actually points to the correct image
+                    overview_images_list = overview_images_list[1:]  # Skip the first file
+                    jsons_geo = process_next_image(os.path.join(overview_folder, overview_images_list[-1]), overview_images_list[-1], output_folder, section_number, logger)
+                    fjson = cordConversion_normalized_to_real(jsons_geo)
+                    # print(json.dumps(fjson, indent=4))
 
         elif iteration >= 2: 
             # We perform QA repetitivly until we pass to next section.
@@ -1398,7 +1408,7 @@ def main():
 
         autofocus_flag_path = os.path.join(BASE, "autofocus_flag.txt")
         autofocus_json_path = os.path.join(BASE, "last_autofocus_output.json")
-        runas_json_path = os.path.join(BASE, "RunAs.json")
+        # runas_json_path = os.path.join(BASE, "RunAs.json")
 
         if os.path.exists(autofocus_flag_path):
             with open(autofocus_flag_path, "r") as f:
