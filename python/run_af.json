@@ -1,0 +1,59 @@
+{
+    "Status": {
+        "Command": "Continue"
+    },
+    "AutoFocus": {
+        "StackName": "Af",
+        "Settings": {
+            "Shape": {
+                "Beam": {
+                    "Name": "SEM"
+                },
+                "Probe": {
+                    "Id": "Do not change"
+                },
+                "Geometries": [
+                    {
+                        "Rectangle": {
+                            "Rotation": {
+                                "Unit": "deg",
+                                "Value": 0.0
+                            },
+                            "Offset": {
+                                "X": {
+                                    "Unit": "m",
+                                    "Value": 0.0
+                                },
+                                "Y": {
+                                    "Unit": "m",
+                                    "Value": 0.0
+                                }
+                            },
+                            "Width": {
+                                "Unit": "m",
+                                "Value": 10E-6
+                            },
+                            "Height": {
+                                "Unit": "m",
+                                "Value": 10E-6
+                            }
+                        }
+                    }
+                ]
+            },
+            "Apply": true,
+            "AutofocusSettings": {
+                "MaxAttempts": 3,
+                "HalfRange": {
+                    "Unit": "m",
+                    "Value": 1E-5
+                },
+                "Step": {
+                    "Unit": "m",
+                    "Value": 3E-6
+                },
+                "Mode": "Explicit"
+            }
+        }
+    }
+}
