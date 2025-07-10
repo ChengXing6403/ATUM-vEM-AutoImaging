@@ -1425,7 +1425,7 @@ def main():
             with open(autofocus_flag_path, "w") as f:
                 f.write("1")
 
-            with open("run_af.json", "r") as f:
+            with open("C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\run_af.json", "r") as f:
                 run_af_data = json.load(f)
 
             print(json.dumps(run_af_data, indent=4))
