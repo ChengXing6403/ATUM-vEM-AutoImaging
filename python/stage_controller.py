@@ -39,72 +39,44 @@ colours = [
     (0, 128, 128)     # Dark Yellow
 ]
 
-EDGETHRESHOLD = 1000
-BUFFERBYPIXEL = 50
 BUFFER4WIDTHHEIGTPERCENTAGE = 0.2
-BUFFER4TRANSPERCENTAGE = 0.1
-NUMBEROFSECTIONSTOCHECK = 5
-AREAPERCENTAGEGOODENOUGH = 0.5
 
-RUN_AF_JSON = {
-    "Status": {
-        "Command": "Continue"
-    },
-    "AutoFocus": {
-        "StackName": "Af",
-        "Settings": {
-            "Shape": {
-                "Beam": {
-                    "Name": "SEM"
-                },
-                "Probe": {
-                    "Id": "Do not change"
-                },
-                "Geometries": [
-                    {
-                        "Rectangle": {
-                            "Rotation": {
-                                "Unit": "deg",
-                                "Value": 0.0
-                            },
-                            "Offset": {
-                                "X": {
-                                    "Unit": "m",
-                                    "Value": 0.0
+
+def generate_run_af_json():
+    return {
+        "Status": {
+            "Command": "Continue"
+        },
+        "AutoFocus": {
+            "StackName": "Af",
+            "Settings": {
+                "Shape": {
+                    "Beam": {"Name": "SEM"},
+                    "Probe": {"Id": "Do not change"},
+                    "Geometries": [
+                        {
+                            "Rectangle": {
+                                "Rotation": {"Unit": "deg", "Value": 0.0},
+                                "Offset": {
+                                    "X": {"Unit": "m", "Value": 0.0},
+                                    "Y": {"Unit": "m", "Value": 0.0}
                                 },
-                                "Y": {
-                                    "Unit": "m",
-                                    "Value": 0.0
-                                }
-                            },
-                            "Width": {
-                                "Unit": "m",
-                                "Value": 10E-6
-                            },
-                            "Height": {
-                                "Unit": "m",
-                                "Value": 10E-6
+                                "Width": {"Unit": "m", "Value": 10E-6},
+                                "Height": {"Unit": "m", "Value": 10E-6}
                             }
                         }
-                    }
-                ]
-            },
-            "Apply": True,
-            "AutofocusSettings": {
-                "MaxAttempts": 3,
-                "HalfRange": {
-                    "Unit": "m",
-                    "Value": 1E-5
+                    ]
                 },
-                "Step": {
-                    "Unit": "m",
-                    "Value": 3E-6
-                },
-                "Mode": "Explicit"
+                "Apply": True,
+                "AutofocusSettings": {
+                    "MaxAttempts": MAX_ATTEMPTS,
+                    "HalfRange": {"Unit": "m", "Value": HALF_RANGE_VAL},
+                    "Step": {"Unit": "m", "Value": STEP_SIZE},
+                    "Mode": "Explicit"
+                }
             }
         }
     }
-}
 
 
 
@@ -1238,9 +1210,6 @@ def handle_first_iteration(logger):
                             "PixelCount": PIXELCO
                         }
                     }
-                },
-                "BeamTuningSettings": {
-                    "AfasMode" : "None",
                 }
             }
         }
@@ -1261,10 +1230,6 @@ def handle_QA(image, section_number, logger):
     return is_image_good
 
 def main():
-    if not (len(sys.argv) == 3 or len(sys.argv) == 2): # removed 2 check
-        print("Usage: script.py <image_id> <iteration>")
-        sys.exit(1)
-
     # Read command-line arguments
     image_id = sys.argv[1]  # First argument after script name
     iteration = int(sys.argv[2])
@@ -1286,22 +1251,28 @@ def main():
     params = load_params_from_ui_format(params_path)
 
     global BUFFER4WIDTHHEIGTPERCENTAGE, FOVO, DWELLO, PIXELCO, FOVR, DWELLR, PIXELCR, SIFT_PARAMS
+    global ROTATION_VALUE, OFFSET_X, OFFSET_Y, WIDTH_VAL, HEIGHT_VAL, MAX_ATTEMPTS, HALF_RANGE_VAL, STEP_SIZE
 
     # Map UI param names to your internal variable names:
     BUFFER4WIDTHHEIGTPERCENTAGE = params.get("buffer_width_percentage", 20) / 100.0  # convert % to fraction
     FOVO = params.get("overview_fov", 100)
-    DWELLO = params.get("overview_pixelcount", 100)
-    PIXELCO = params.get("overview_dwell", 100)
+    DWELLO = params.get("overview_dwell", 100)
+    PIXELCO = params.get("overview_pixelcount", 100)
 
     FOVR = params.get("roi_fov", 100)
-    DWELLR = params.get("roi_pixelcount", 100)
-    PIXELCR = params.get("roi_dwell", 100)
+    DWELLR = params.get("roi_dwell", 100)
+    PIXELCR = params.get("roi_pixelcount", 100)
     SIFT_PARAMS = {
         "edgeThreshold": params.get("sift_edgeThreshold", 10),
         "sigma": params.get("sift_sigma", 1.6),
         "contrastThreshold": params.get("sift_contrastThreshold", 0.04),
         "nOctaveLayers": params.get("sift_nOctaveLayers", 3)
     }
+
+    MAX_ATTEMPTS = params.get("af_max_attempts", 3)
+    HALF_RANGE_VAL = params.get("af_half_range", 1E-5)
+    STEP_SIZE = params.get("af_step", 3E-6)
+
 
     if iteration == 0:
         # First iteration: Move stage and request an overview image
@@ -1322,7 +1293,7 @@ def main():
 
         section_number = (dir_size(output_folder) // 2) + 1
 
-        skipp = 1
+        run_matching = True
 
         autofocus_flag_path = os.path.join(BASE, "autofocus_flag.txt")
         autofocus_json_path = os.path.join(BASE, "last_autofocus_output.json")
@@ -1330,30 +1301,12 @@ def main():
         if os.path.exists(autofocus_flag_path):
             with open(autofocus_flag_path, "r") as f:
                 autofocus_flag = f.read().strip()
-                if autofocus_flag == "1":
-                    skipp = 0
+                if autofocus_flag == "True":
+                    run_matching = False
 
         if iteration == 1:
-            # own_data = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement"
-            # for filename in os.listdir(own_data):
-            #     file_path = os.path.join(own_data, filename)
-            #     if filename == "logs":
-            #         continue
-            #     if os.path.isfile(file_path) or os.path.islink(file_path):
-            #         os.remove(file_path)  # Remove files and symbolic links
-            #     elif os.path.isdir(file_path):
-            #         for root, dirs, files in os.walk(file_path, topdown=False):
-            #             for name in files:
-            #                 os.remove(os.path.join(root, name))
-            #             for name in dirs:
-            #                 os.rmdir(os.path.join(root, name))
-            #         os.rmdir(file_path)  # Remove the now-empty directory
-            
-            # os.makedirs(overview_folder, exist_ok=True)
-            # os.makedirs(output_folder, exist_ok=True)
-
             # Second iteration: Analyze overview image and request ROI imaging
-            if skipp:
+            if run_matching:
                 cv2.imwrite(os.path.join(overview_folder, f"overview_{section_number}.tif"), imagei)
                 overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
 
@@ -1409,37 +1362,36 @@ def main():
         else:
             logger.log("Unexpected iteration number received.")
 
-        # runas_json_path = os.path.join(BASE, "RunAs.json")
-
-        if os.path.exists(autofocus_flag_path):
-            with open(autofocus_flag_path, "r") as f:
-                autofocus_flag = f.read().strip()
-        else:
-            autofocus_flag = "0"
-
-        if autofocus_flag == "0":
-            # Autofocus not yet run — print RunAs.json, save fjson, set flag
-            with open(autofocus_json_path, "w") as f:
-                json.dump(fjson, f, indent=4)
-
-            with open(autofocus_flag_path, "w") as f:
-                f.write("1")
-
-            with open("C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\run_af.json", "r") as f:
-                run_af_data = json.load(f)
-
-            print(json.dumps(run_af_data, indent=4))
-        else:
-            if os.path.exists(autofocus_json_path):
-                with open(autofocus_json_path, "r") as f:
-                    saved_fjson = json.load(f)
-                print(json.dumps(saved_fjson, indent=4))
+        # Move to other if statement if this works
+        if iteration != 2:
+            if os.path.exists(autofocus_flag_path):
+                with open(autofocus_flag_path, "r") as f:
+                    autofocus_flag = f.read().strip()
             else:
-                logger.log("Warning: Flag is set but no saved fjson found.")
-                print(json.dumps({"Status": {"Command": "Error", "Messages": ["Missing saved autofocus output"]}}, indent=4))
+                autofocus_flag = "False"
 
-            with open(autofocus_flag_path, "w") as f:
-                f.write("0")
+            if autofocus_flag == "False":
+                # Autofocus not yet run — print RunAs.json, save fjson, set flag
+                with open(autofocus_json_path, "w") as f:
+                    json.dump(fjson, f, indent=4)
+
+                with open(autofocus_flag_path, "w") as f:
+                    f.write("True")
+
+                RUN_AF_JSON = generate_run_af_json()
+                print(json.dumps(RUN_AF_JSON, indent=4).lower())
+
+            else:
+                if os.path.exists(autofocus_json_path):
+                    with open(autofocus_json_path, "r") as f:
+                        saved_fjson = json.load(f)
+                    print(json.dumps(saved_fjson, indent=4))
+                else:
+                    logger.log("Warning: Flag is set but no saved fjson found.")
+                    print(json.dumps({"Status": {"Command": "Error", "Messages": ["Missing saved autofocus output"]}}, indent=4))
+
+                with open(autofocus_flag_path, "w") as f:
+                    f.write("False")
 
     logger.log("Program ended.")
 

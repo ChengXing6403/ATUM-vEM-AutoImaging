@@ -14,6 +14,7 @@ match_folder = os.path.join(BASE, "match_images")
 bbox_folder = os.path.join(BASE, "bbox_images")
 meta_folder =  os.path.join(BASE, "templates_and_metadata")
 params_path = os.path.join(BASE, "params.json")
+autofocus_flag_path = os.path.join(BASE, "autofocus_flag.txt")
 
 # --- UI Class ---
 class PersistentMonitorUI:
@@ -74,7 +75,10 @@ class PersistentMonitorUI:
             "FOV": 100,
             "edgeThreshold": 1000,
             "contrastThreshold": 0.04,
-            "sigma": 1.6
+            "sigma": 1.6,
+            "af_max_attempts": 3,
+            "af_half_range": 1e-5,
+            "af_step": 3e-6
         }
         if not os.path.exists(params_path):
             return defaults
@@ -107,7 +111,7 @@ class PersistentMonitorUI:
 
     
     def clear_datamanagement(self):
-        confirm = messagebox.askyesno("Confirm", "Are you sure you want to delete all data folders (except logs)?")
+        confirm = messagebox.askyesno("Confirm", "Are you sure you want to delete all data folders (except logs)? This will also force autofocus rerun.")
         if not confirm:
             return
 
@@ -128,6 +132,9 @@ class PersistentMonitorUI:
                             print(f"Error removing directory {dir}: {e}")
 
         # Don't delete templates_and_metadata or recreate folders since we're just emptying existing folders
+
+        with open(autofocus_flag_path, "w") as f:
+            f.write("False")
 
         self.section_count = 0
         self.section_slider.config(to=0)
@@ -186,6 +193,13 @@ class PersistentMonitorUI:
         make_param_input(sift_frame, "Contrast Threshold", "sift_contrastThreshold")
         make_param_input(sift_frame, "Octave Layers", "sift_nOctaveLayers")
 
+        # Autofocus Params
+        af_frame = make_section(right_frame, "Autofocus Parameters")
+        make_param_input(af_frame, "Max Attempts", "af_max_attempts")
+        make_param_input(af_frame, "Half Range (m)", "af_half_range")
+        make_param_input(af_frame, "Step Size (m)", "af_step")
+
+
         # --- Confirm Save Button ---
         ttk.Button(right_frame, text="Confirm", command=self.save_params).pack(pady=10)
 
@@ -207,7 +221,7 @@ class PersistentMonitorUI:
         button_frame.pack(pady=10, fill="x")
 
         ttk.Button(button_frame, text="Refresh", command=self.refresh_data).pack(side=tk.LEFT, expand=True, fill="x", padx=(0, 5))
-        ttk.Button(button_frame, text="Clear Data Folders", command=self.clear_datamanagement).pack(side=tk.LEFT, expand=True, fill="x", padx=(5, 0))
+        ttk.Button(button_frame, text="Reset Data Folders", command=self.clear_datamanagement).pack(side=tk.LEFT, expand=True, fill="x", padx=(5, 0))
 
         # --- Image Display ---
         self.image_label = tk.Label(left_frame)
