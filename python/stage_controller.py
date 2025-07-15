@@ -601,7 +601,7 @@ def cordConversion_normalized_to_real(jsons_geo):
         # Append to geometries list
         real_coordinates["StackImage"]["Settings"]["Image"]["Geometries"].append(rectangle)
 
-    shiftx = real_w
+    shiftx = 0
     shifty = 0
 
     # Set regions for autofunctions to run, where we shift by this value.
