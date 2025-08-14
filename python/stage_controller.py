@@ -1234,6 +1234,11 @@ def main():
     image_id = sys.argv[1]  # First argument after script name
     iteration = int(sys.argv[2])
 
+    msg = sys.argv[5]
+
+    previous_state = msg.split("is")[0]
+    state_status = msg.split("is")[1]
+
     BASE = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement"
     overview_folder = f"{BASE}\\overview_images"
     output_folder = f"{BASE}\\templates_and_metadata"
@@ -1245,6 +1250,7 @@ def main():
     logger = Logger(file_name="logs.txt", log_dir= log_output_file)
     logger.log(f"Program Started")
     logger.log(f"Processing iteration {iteration} with image ID {image_id}")
+    logger.log(f"System input: ", sys.argv)
 
     
     params_path = os.path.join(BASE, "params.json")
@@ -1274,7 +1280,7 @@ def main():
     STEP_SIZE = params.get("af_step", 3E-6)
 
 
-    if iteration == 0:
+    if previous_state == "runningMoveStageXy":
         # First iteration: Move stage and request an overview image
         handle_first_iteration(logger)
     else:
@@ -1293,18 +1299,18 @@ def main():
 
         section_number = (dir_size(output_folder) // 2) + 1
 
-        run_matching = True
+        # run_matching = True
 
-        autofocus_flag_path = os.path.join(BASE, "autofocus_flag.txt")
-        autofocus_json_path = os.path.join(BASE, "last_autofocus_output.json")
+        # autofocus_flag_path = os.path.join(BASE, "autofocus_flag.txt")
+        # autofocus_json_path = os.path.join(BASE, "last_autofocus_output.json")
 
-        if os.path.exists(autofocus_flag_path):
-            with open(autofocus_flag_path, "r") as f:
-                autofocus_flag = f.read().strip()
-                if autofocus_flag == "True":
-                    run_matching = False
+        # if os.path.exists(autofocus_flag_path):
+        #     with open(autofocus_flag_path, "r") as f:
+        #         autofocus_flag = f.read().strip()
+        #         if autofocus_flag == "True":
+        #             run_matching = False
 
-        if iteration == 1:
+        if previous_state == "runningAutoFocus":
             # Second iteration: Analyze overview image and request ROI imaging
             if run_matching:
                 cv2.imwrite(os.path.join(overview_folder, f"overview_{section_number}.tif"), imagei)
@@ -1325,6 +1331,7 @@ def main():
                     jsons_geo = process_next_image(os.path.join(overview_folder, overview_images_list[-1]), overview_images_list[-1], output_folder, section_number, logger)
                     fjson = cordConversion_normalized_to_real(jsons_geo)
                     # print(json.dumps(fjson, indent=4))
+                print(json.dumps(fjson, indent=4))
 
         elif iteration >= 2: 
             # We perform QA repetitivly until we pass to next section.
@@ -1363,35 +1370,9 @@ def main():
             logger.log("Unexpected iteration number received.")
 
         # Move to other if statement if this works
-        if iteration != 2:
-            if os.path.exists(autofocus_flag_path):
-                with open(autofocus_flag_path, "r") as f:
-                    autofocus_flag = f.read().strip()
-            else:
-                autofocus_flag = "False"
-
-            if autofocus_flag == "False":
-                # Autofocus not yet run — print RunAs.json, save fjson, set flag
-                with open(autofocus_json_path, "w") as f:
-                    json.dump(fjson, f, indent=4)
-
-                with open(autofocus_flag_path, "w") as f:
-                    f.write("True")
-
-                RUN_AF_JSON = generate_run_af_json()
-                print(json.dumps(RUN_AF_JSON, indent=4).lower())
-
-            else:
-                if os.path.exists(autofocus_json_path):
-                    with open(autofocus_json_path, "r") as f:
-                        saved_fjson = json.load(f)
-                    print(json.dumps(saved_fjson, indent=4))
-                else:
-                    logger.log("Warning: Flag is set but no saved fjson found.")
-                    print(json.dumps({"Status": {"Command": "Error", "Messages": ["Missing saved autofocus output"]}}, indent=4))
-
-                with open(autofocus_flag_path, "w") as f:
-                    f.write("False")
+        if previous_state == "runningGrabImage":
+            RUN_AF_JSON = generate_run_af_json()
+            print(json.dumps(RUN_AF_JSON, indent=4))
 
     logger.log("Program ended.")
 
