@@ -1312,26 +1312,26 @@ def main():
 
         if previous_state == "runningAutoFocus":
             # Second iteration: Analyze overview image and request ROI imaging
-            if run_matching:
-                cv2.imwrite(os.path.join(overview_folder, f"overview_{section_number}.tif"), imagei)
-                overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
+        
+            cv2.imwrite(os.path.join(overview_folder, f"overview_{section_number}.tif"), imagei)
+            overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
 
-                if not overview_images_list:
-                    print("No images found in input folder.")
-                    return
+            if not overview_images_list:
+                print("No images found in input folder.")
+                return
 
-                # print("Processing first image...")
-                if dir_size(output_folder) == 0:
-                    jsons_geo = process_first_image(os.path.join(overview_folder, overview_images_list[0]), overview_images_list[0], output_folder, section_number, logger)
-                    fjson = cordConversion_normalized_to_real(jsons_geo)
-                    # print(json.dumps(fjson, indent=4))
-                else:
-                    # TODO: make sure this actually points to the correct image
-                    overview_images_list = overview_images_list[1:]  # Skip the first file
-                    jsons_geo = process_next_image(os.path.join(overview_folder, overview_images_list[-1]), overview_images_list[-1], output_folder, section_number, logger)
-                    fjson = cordConversion_normalized_to_real(jsons_geo)
-                    # print(json.dumps(fjson, indent=4))
-                print(json.dumps(fjson, indent=4))
+            # print("Processing first image...")
+            if dir_size(output_folder) == 0:
+                jsons_geo = process_first_image(os.path.join(overview_folder, overview_images_list[0]), overview_images_list[0], output_folder, section_number, logger)
+                fjson = cordConversion_normalized_to_real(jsons_geo)
+                # print(json.dumps(fjson, indent=4))
+            else:
+                # TODO: make sure this actually points to the correct image
+                overview_images_list = overview_images_list[1:]  # Skip the first file
+                jsons_geo = process_next_image(os.path.join(overview_folder, overview_images_list[-1]), overview_images_list[-1], output_folder, section_number, logger)
+                fjson = cordConversion_normalized_to_real(jsons_geo)
+                # print(json.dumps(fjson, indent=4))
+            print(json.dumps(fjson, indent=4))
 
         elif iteration >= 2: 
             # We perform QA repetitivly until we pass to next section.
