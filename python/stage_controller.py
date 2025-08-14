@@ -1333,7 +1333,7 @@ def main():
                 # print(json.dumps(fjson, indent=4))
             print(json.dumps(fjson, indent=4))
 
-        elif iteration >= 2: 
+        elif previous_state == "runningGrabImage" and iteration >= 2: 
             # We perform QA repetitivly until we pass to next section.
             # Further iterations: Perform QA or progressive imaging. Assume first image is in focus
             overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
@@ -1370,7 +1370,7 @@ def main():
             logger.log("Unexpected iteration number received.")
 
         # Move to other if statement if this works
-        if previous_state == "runningGrabImage":
+        if previous_state == "runningGrabImage" and iteration == 1:
             RUN_AF_JSON = generate_run_af_json()
             print(json.dumps(RUN_AF_JSON, indent=4))
 
