@@ -1352,7 +1352,7 @@ def main():
                     }
                 }
 
-                aq_path = os.path.join(AQoutput_folder, f"acquired_{section_number}.tif")
+                aq_path = os.path.join(AQoutput_folder, f"acquired_{section_number - 1}.tif")
                 cv2.imwrite(aq_path, imagei)
             else:
                 logger.log("Something went wrong.")
