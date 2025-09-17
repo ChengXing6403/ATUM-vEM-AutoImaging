@@ -564,7 +564,8 @@ def cordConversion_normalized_to_real(jsons_geo):
             }
         }
     }
-    
+    real_x = real_y = real_w = real_h = 0.0
+    real_rot = 0.0
 
     for item in jsons_geo:
         if 'Rectangle' not in item:
@@ -584,6 +585,7 @@ def cordConversion_normalized_to_real(jsons_geo):
         real_y = offset_y * FOVR
         real_w = width_val * FOVR
         real_h = height_val * FOVR
+        real_rot = rotation_deg
 
         # Define the polygon
         rectangle = {
@@ -594,7 +596,7 @@ def cordConversion_normalized_to_real(jsons_geo):
                     },
                     "Width": {"Unit": "um", "Value": real_w},
                     "Height": {"Unit": "um", "Value": real_h},
-                    "Rotation": {"Unit": "deg", "Value": 0}
+                    "Rotation": {"Unit": "deg", "Value": real_rot}
                 }
             }
 
@@ -612,7 +614,7 @@ def cordConversion_normalized_to_real(jsons_geo):
         },
         "Width": {"Unit": "um", "Value": real_w},
         "Height": {"Unit": "um", "Value": real_h},
-        "Rotation": {"Unit": "deg", "Value": 0}
+        "Rotation": {"Unit": "deg", "Value": real_rot}
     }
 
     real_coordinates["StackImage"]["Settings"]["BeamTuningSettings"]["FineTargetArea"]["Rectangle"] = {
@@ -622,7 +624,7 @@ def cordConversion_normalized_to_real(jsons_geo):
         },
         "Width": {"Unit": "um", "Value": real_w},
         "Height": {"Unit": "um", "Value": real_h},
-        "Rotation": {"Unit": "deg", "Value": 0}
+        "Rotation": {"Unit": "deg", "Value": real_rot}
     }
 
 

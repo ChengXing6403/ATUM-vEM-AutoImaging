@@ -91,7 +91,7 @@ def Normalize_Scale(json_output, rois, scaling_factors):
             json_output.append({
                 "Ellipse": {
                     "Offset": {
-                        "X": {"Value": scaled_center[0], "Unit": "px-"},
+                        "X": {"Value": scaled_center[0], "Unit": "px"},
                         "Y": {"Value": scaled_center[1], "Unit": "px"}
                     },
                     "Width": {"Value": scaled_axes[0] * 2, "Unit": "px"},
