@@ -79,14 +79,14 @@ class PersistentMonitorUI:
             "sigma": 1.6,
             "af_max_attempts": 3,
             "af_half_range": 1e-5,
-            "af_step": 3e-6
+            "af_step": 3e-6,
             "feature_detector": "FAST_BRIEF",  # ["FAST_BRIEF","FAST_BRISK","SIFT"]
             "use_clahe": False,
             "clahe_clip": 2.0,
             "clahe_grid_x": 8,
             "clahe_grid_y": 8,
             "use_blur": False,
-            "blur_kernel": 5
+            "blur_kernel": 5,
             "stig_every_n": 3,        # run AS every n sections
             "as_max_attempts": 2,
             "as_convergence": 1e-6,   # meters
