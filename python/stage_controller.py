@@ -1423,7 +1423,7 @@ def main():
     log_output_file = f"{BASE}\\logs"
     bboxes_folder = f"{BASE}\\bbox_images"
     matches_folder = f"{BASE}\\match_images"
-    stig_counter_path = f"{BASE}\\stig_counter.txt"
+    global stig_counter_path = f"{BASE}\\stig_counter.txt"
 
 
     logger = Logger(file_name="logs.txt", log_dir= log_output_file)
@@ -1440,7 +1440,6 @@ def main():
     global BUFFER4WIDTHHEIGTPERCENTAGE, FOVO, DWELLO, PIXELCO, FOVR, DWELLR, PIXELCR, SIFT_PARAMS
     global ROTATION_VALUE, OFFSET_X, OFFSET_Y, WIDTH_VAL, HEIGHT_VAL
     global FEATURE_DETECTOR
-    global stig_counter_path  # file path used by read/write functions
     global STIG_EVERY_N, MAX_ATTEMPTS_STIG, RANGE_STIG, STEP_SIZE_STIG
     global MAX_ATTEMPTS, HALF_RANGE_VAL, STEP_SIZE
     FEATURE_DETECTOR = params.get("feature_detector", "FAST_BRIEF")
