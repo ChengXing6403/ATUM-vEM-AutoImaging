@@ -22,7 +22,7 @@ class PersistentMonitorUI:
     def __init__(self, root):
         self.root = root
         self.root.title("Microscope Persistent Monitor")
-        self.root.geometry("1300x750")
+        self.root.geometry("1500x800")
 
         self.current_section = 1
         self.display_modes = ["overview", "bbox", "match", "acquired"]
@@ -33,6 +33,9 @@ class PersistentMonitorUI:
         self.section_count = self.detect_sections()
         self.entries = {}  # For param inputs
         self.use_pyramids_var = tk.BooleanVar()
+        self.use_clahe_var = tk.BooleanVar()
+        self.use_blur_var = tk.BooleanVar()
+        self.af_off_var = tk.BooleanVar()
         self.setup_ui()
 
         self.root.bind("<Up>", self.cycle_display_mode_up)
@@ -44,7 +47,6 @@ class PersistentMonitorUI:
         self.section_count = self.detect_sections()
         self.section_slider.config(to=self.section_count)
 
-        # Clamp current section if needed
         if self.current_section > self.section_count:
             self.current_section = self.section_count
         elif self.current_section < 1:
@@ -52,7 +54,6 @@ class PersistentMonitorUI:
 
         self.section_slider.set(self.current_section)
         self.render_image()
-
 
     def detect_sections(self):
         return len([f for f in os.listdir(overview_folder) if f.endswith(('.png', '.jpg', '.tif'))])
@@ -87,17 +88,18 @@ class PersistentMonitorUI:
             "clahe_grid_y": 8,
             "use_blur": False,
             "blur_kernel": 5,
+            # Auto-Stig
             "stig_every_n": 3,        # run AS every n sections
             "as_max_attempts": 2,
             "as_convergence": 1e-6,   # meters
             "as_step": 1e-6,          # meters
+            # AF burn protection (shift AF/AS area)
             "af_off_area": False
         }
         if not os.path.exists(params_path):
             return defaults
         with open(params_path, "r") as f:
             loaded = json.load(f)
-        # Merge loaded with defaults to fill missing keys
         for k, v in defaults.items():
             if k not in loaded:
                 loaded[k] = v
@@ -108,15 +110,19 @@ class PersistentMonitorUI:
             # Update params from entries
             for key, entry in self.entries.items():
                 val = entry.get()
+                if val == "":
+                    continue
                 # Determine if float or int
                 if '.' in val or 'e' in val.lower():
                     self.params[key] = float(val)
                 else:
                     self.params[key] = int(val)
-            # Update BooleanVar separately
+
+            # Update booleans & dropdowns
             self.params["use_pyramids"] = self.use_pyramids_var.get()
             self.params["use_clahe"] = self.use_clahe_var.get()
             self.params["use_blur"] = self.use_blur_var.get()
+            self.params["af_off_area"] = self.af_off_var.get()
             self.params["feature_detector"] = self.feature_detector_var.get()
 
             with open(params_path, "w") as f:
@@ -125,14 +131,12 @@ class PersistentMonitorUI:
         except ValueError:
             messagebox.showerror("Invalid Input", "Ensure all values are numeric.")
 
-    
     def clear_datamanagement(self):
         confirm = messagebox.askyesno("Confirm", "Are you sure you want to delete all data folders (except logs)? This will also force autofocus rerun.")
         if not confirm:
             return
 
         folders_to_clear = [overview_folder, acquired_folder, match_folder, bbox_folder, meta_folder]
-
         for folder in folders_to_clear:
             if os.path.exists(folder):
                 for root, dirs, files in os.walk(folder):
@@ -147,8 +151,6 @@ class PersistentMonitorUI:
                         except Exception as e:
                             print(f"Error removing directory {dir}: {e}")
 
-        # Don't delete templates_and_metadata or recreate folders since we're just emptying existing folders
-
         with open(autofocus_flag_path, "w") as f:
             f.write("False")
 
@@ -162,53 +164,80 @@ class PersistentMonitorUI:
             print(f"Warning: could not reset stig counter: {e}")
         messagebox.showinfo("Done", "Data folders cleared (except logs).")
 
-
-
     def setup_ui(self):
-        left_frame = tk.Frame(self.root)
-        left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=10, pady=10)
+        # ---- Layout: Left Controls | Center Image | Right Controls ----
+        left_controls = tk.Frame(self.root, width=320)
+        left_controls.pack(side=tk.LEFT, fill=tk.Y, padx=10, pady=10)
+        left_controls.pack_propagate(False)
 
-        right_frame = tk.Frame(self.root, width=300)
-        right_frame.pack(side=tk.RIGHT, fill=tk.Y, padx=10, pady=10)
-        right_frame.pack_propagate(False)
+        center_frame = tk.Frame(self.root)
+        center_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=10)
 
+        right_controls = tk.Frame(self.root, width=320)
+        right_controls.pack(side=tk.RIGHT, fill=tk.Y, padx=10, pady=10)
+        right_controls.pack_propagate(False)
 
-        # --- Parameter Sections from ROIUI integrated here ---
-
+        # Helpers
         def make_section(parent, title):
             frame = ttk.LabelFrame(parent, text=title)
             frame.pack(fill="x", pady=5)
             return frame
 
-        def make_param_input(parent, label, key):
+        def make_param_input(parent, label, key, width=10):
             row = ttk.Frame(parent)
             row.pack(fill="x", pady=2)
             ttk.Label(row, text=label).pack(side=tk.LEFT)
-            entry = ttk.Entry(row)
+            entry = ttk.Entry(row, width=width)
             entry.insert(0, str(self.params.get(key, "")))
-            entry.pack(side=tk.RIGHT, expand=True, fill="x")
+            entry.pack(side=tk.RIGHT)
             self.entries[key] = entry
 
+        # -------------------- RIGHT CONTROLS --------------------
         # Overview Params
-        overview_frame = make_section(right_frame, "Overview Image Parameters")
+        overview_frame = make_section(right_controls, "Overview Image Parameters")
         make_param_input(overview_frame, "FOV (μm)", "overview_fov")
         make_param_input(overview_frame, "Pixel Count", "overview_pixelcount")
         make_param_input(overview_frame, "Dwell Time (μs)", "overview_dwell")
 
         # ROI Params
-        roi_frame = make_section(right_frame, "ROI Image Parameters")
+        roi_frame = make_section(right_controls, "ROI Image Parameters")
         make_param_input(roi_frame, "FOV (μm)", "roi_fov")
         make_param_input(roi_frame, "Pixel Count", "roi_pixelcount")
         make_param_input(roi_frame, "Dwell Time (μs)", "roi_dwell")
 
         # Misc Settings
-        misc_frame = make_section(right_frame, "Other Settings")
+        misc_frame = make_section(right_controls, "Other Settings")
         make_param_input(misc_frame, "Buffer % Width/Height", "buffer_width_percentage")
         self.use_pyramids_var.set(self.params.get("use_pyramids", False))
         ttk.Checkbutton(misc_frame, text="Use Pyramids", variable=self.use_pyramids_var).pack(anchor="w")
 
-        # --- Feature & Preprocessing ---
-        features_frame = make_section(right_frame, "Feature & Preprocessing")
+        self.af_off_var.set(self.params.get("af_off_area", False))
+        ttk.Checkbutton(misc_frame, text="AF off area (shift AF/AS 2× width right)", variable=self.af_off_var).pack(anchor="w")
+
+        # Confirm Save
+        ttk.Button(right_controls, text="Confirm", command=self.save_params).pack(pady=10, fill="x")
+
+        # Section Navigation
+        tk.Label(right_controls, text="Section #").pack()
+        self.section_slider = tk.Scale(right_controls, from_=1, to=self.section_count, orient=tk.HORIZONTAL,
+                                       command=self.update_section)
+        self.section_slider.pack(fill="x")
+
+        # View Selection
+        tk.Label(right_controls, text="Display Mode").pack()
+        view_opts = ["overview", "bbox", "match", "acquired"]
+        self.view_dropdown = ttk.OptionMenu(right_controls, self.display_mode, view_opts[0], *view_opts, command=lambda _: self.render_image())
+        self.view_dropdown.pack(fill="x")
+
+        # Refresh / Reset
+        button_frame = tk.Frame(right_controls)
+        button_frame.pack(pady=10, fill="x")
+        ttk.Button(button_frame, text="Refresh", command=self.refresh_data).pack(side=tk.LEFT, expand=True, fill="x", padx=(0, 5))
+        ttk.Button(button_frame, text="Reset Data Folders", command=self.clear_datamanagement).pack(side=tk.LEFT, expand=True, fill="x", padx=(5, 0))
+
+        # -------------------- LEFT CONTROLS --------------------
+        # Feature & Preprocessing
+        features_frame = make_section(left_controls, "Feature & Preprocessing")
 
         # Feature detector dropdown
         row_fd = ttk.Frame(features_frame); row_fd.pack(fill="x", pady=2)
@@ -217,34 +246,29 @@ class PersistentMonitorUI:
         fd_opts = ["FAST_BRIEF", "FAST_BRISK", "SIFT"]
         ttk.OptionMenu(row_fd, self.feature_detector_var, self.feature_detector_var.get(), *fd_opts).pack(side=tk.RIGHT, fill="x", expand=True)
 
-        # CLAHE toggle
-        self.use_clahe_var = tk.BooleanVar(value=bool(self.params.get("use_clahe", False)))
+        # CLAHE toggle + params
+        self.use_clahe_var.set(bool(self.params.get("use_clahe", False)))
         ttk.Checkbutton(features_frame, text="Use CLAHE", variable=self.use_clahe_var).pack(anchor="w")
 
-        # CLAHE params
         row_cc = ttk.Frame(features_frame); row_cc.pack(fill="x", pady=2)
         ttk.Label(row_cc, text="CLAHE clip").pack(side=tk.LEFT)
-        entry_cc = ttk.Entry(row_cc)
+        entry_cc = ttk.Entry(row_cc, width=8)
         entry_cc.insert(0, str(self.params.get("clahe_clip", 2.0)))
-        entry_cc.pack(side=tk.RIGHT, expand=True, fill="x")
+        entry_cc.pack(side=tk.RIGHT)
         self.entries["clahe_clip"] = entry_cc
 
         row_cg = ttk.Frame(features_frame); row_cg.pack(fill="x", pady=2)
         ttk.Label(row_cg, text="CLAHE grid (x,y)").pack(side=tk.LEFT)
         sub = ttk.Frame(row_cg); sub.pack(side=tk.RIGHT)
-        entry_cx = ttk.Entry(sub, width=6)
-        entry_cx.insert(0, str(self.params.get("clahe_grid_x", 8)))
-        entry_cx.pack(side=tk.LEFT)
+        entry_cx = ttk.Entry(sub, width=6); entry_cx.insert(0, str(self.params.get("clahe_grid_x", 8))); entry_cx.pack(side=tk.LEFT)
         ttk.Label(sub, text=" x ").pack(side=tk.LEFT)
-        entry_cy = ttk.Entry(sub, width=6)
-        entry_cy.insert(0, str(self.params.get("clahe_grid_y", 8)))
-        entry_cy.pack(side=tk.LEFT)
+        entry_cy = ttk.Entry(sub, width=6); entry_cy.insert(0, str(self.params.get("clahe_grid_y", 8))); entry_cy.pack(side=tk.LEFT)
         self.entries["clahe_grid_x"] = entry_cx
         self.entries["clahe_grid_y"] = entry_cy
 
-        self.use_blur_var = tk.BooleanVar(value=bool(self.params.get("use_blur", False)))
+        # Blur toggle + kernel
+        self.use_blur_var.set(bool(self.params.get("use_blur", False)))
         ttk.Checkbutton(features_frame, text="Use Gaussian Blur", variable=self.use_blur_var).pack(anchor="w")
-
         row_bk = ttk.Frame(features_frame); row_bk.pack(fill="x", pady=2)
         ttk.Label(row_bk, text="Blur kernel (odd)").pack(side=tk.LEFT)
         entry_bk = ttk.Entry(row_bk, width=8)
@@ -252,60 +276,32 @@ class PersistentMonitorUI:
         entry_bk.pack(side=tk.RIGHT)
         self.entries["blur_kernel"] = entry_bk
 
-        af_off_var = tk.BooleanVar(value=self.params.get("af_off_area", False))
-        ttk.Checkbutton(misc_frame, text="AF off area (shift AF/AS 2× width right)", variable=af_off_var).pack(anchor="w")
-        # make sure you store it on save:
-        self.params["af_off_area"] = af_off_var.get()
-
-        # SIFT Params
-        sift_frame = make_section(right_frame, "SIFT Parameters")
+        # SIFT Parameters
+        sift_frame = make_section(left_controls, "SIFT Parameters")
         make_param_input(sift_frame, "Edge Threshold", "sift_edgeThreshold")
         make_param_input(sift_frame, "Sigma", "sift_sigma")
         make_param_input(sift_frame, "Contrast Threshold", "sift_contrastThreshold")
         make_param_input(sift_frame, "Octave Layers", "sift_nOctaveLayers")
 
-        # Autofocus Params
-        af_frame = make_section(right_frame, "Autofocus Parameters")
+        # Autofocus Parameters
+        af_frame = make_section(left_controls, "Autofocus Parameters")
         make_param_input(af_frame, "Max Attempts", "af_max_attempts")
         make_param_input(af_frame, "Half Range (m)", "af_half_range")
         make_param_input(af_frame, "Step Size (m)", "af_step")
 
-        # Auto-Stig Params
-        stig_frame = make_section(right_frame, "Auto-Stig")
+        # Auto-Stig Parameters
+        stig_frame = make_section(left_controls, "Auto-Stig")
         make_param_input(stig_frame, "Run AS every n sections", "stig_every_n")
         make_param_input(stig_frame, "AS Max Attempts", "as_max_attempts")
         make_param_input(stig_frame, "AS Convergence (m)", "as_convergence")
         make_param_input(stig_frame, "AS Step (m)", "as_step")
 
-        # --- Confirm Save Button ---
-        ttk.Button(right_frame, text="Confirm", command=self.save_params).pack(pady=10)
-
-        # --- Section Navigation ---
-        row = 0
-        tk.Label(right_frame, text="Section #").pack()
-        self.section_slider = tk.Scale(right_frame, from_=1, to=self.section_count, orient=tk.HORIZONTAL,
-                                       command=self.update_section)
-        self.section_slider.pack(fill="x")
-
-        # --- View Selection ---
-        tk.Label(right_frame, text="Display Mode").pack()
-        view_opts = ["overview", "bbox", "match", "acquired"]
-        self.view_dropdown = ttk.OptionMenu(right_frame, self.display_mode, view_opts[0], *view_opts, command=lambda _: self.render_image())
-        self.view_dropdown.pack(fill="x")
-
-        # --- Clear Button ---
-        button_frame = tk.Frame(right_frame)
-        button_frame.pack(pady=10, fill="x")
-
-        ttk.Button(button_frame, text="Refresh", command=self.refresh_data).pack(side=tk.LEFT, expand=True, fill="x", padx=(0, 5))
-        ttk.Button(button_frame, text="Reset Data Folders", command=self.clear_datamanagement).pack(side=tk.LEFT, expand=True, fill="x", padx=(5, 0))
-
-        # --- Image Display ---
-        self.image_label = tk.Label(left_frame)
-        self.image_label.pack()
+        # -------------------- CENTER IMAGE --------------------
+        self.image_label = tk.Label(center_frame)
+        self.image_label.pack(expand=True)
 
         self.render_image()
-    
+
     def cycle_display_mode_up(self, event=None):
         idx = self.display_modes.index(self.display_mode.get())
         idx = (idx + 1) % len(self.display_modes)
@@ -340,9 +336,7 @@ class PersistentMonitorUI:
 
     def get_image_path(self):
         idx = self.current_section
-        # to check
         display = self.display_mode.get()
-
         folder_map = {
             "overview": overview_folder,
             "bbox": bbox_folder,
@@ -373,9 +367,9 @@ class PersistentMonitorUI:
             img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
             # --- Keep aspect ratio ---
-            max_size = 700
+            max_size = 900
             h, w = img.shape[:2]
-            scale = min(max_size / w, max_size / h)  # scale to fit within box
+            scale = min(max_size / w, max_size / h)
             new_w, new_h = int(w * scale), int(h * scale)
             img = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
 
@@ -394,10 +388,8 @@ if __name__ == "__main__":
     app = PersistentMonitorUI(root)
     root.mainloop()
 
-
 # turn off popups
 # read and set params. require img and AFS region logic.
 # docs and clean code
-
 # test imgs are populated and correct, parameters are changes.
 # add fast scrolling for sections and useable UI
