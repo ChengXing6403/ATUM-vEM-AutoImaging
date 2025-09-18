@@ -17,7 +17,6 @@ from datetime import datetime
 from PIL import Image
 from skimage.metrics import structural_similarity
 from RoiIdentEllPoly import displayAcquisition_ROI, Normalize_Scale
-
 import scipy.ndimage as ndimage
 import itertools
 
@@ -41,6 +40,7 @@ colours = [
 
 BUFFER4WIDTHHEIGTPERCENTAGE = 0.2
 
+# Microscope Communication
 
 def generate_run_af_json():
     return {
@@ -78,7 +78,7 @@ def generate_run_af_json():
         }
     }
 
-
+# Monitor Communication
 
 def load_params_from_ui_format(params_path):
     # Defaults matching your UI defaults (merged)
@@ -117,6 +117,8 @@ def load_params_from_ui_format(params_path):
         if k not in loaded:
             loaded[k] = v
     return loaded
+
+# Logging
 
 class Logger:
     def __init__(self, file_name="logfile.txt", log_dir="logs"):
@@ -201,8 +203,60 @@ def detect_and_compute_fast_brisk(img1, img2):
     kp2, des2 = brisk.compute(img2, kp2)
     return kp1, des1, kp2, des2
 
-# Shape Transformations
 
+def compute_features_and_descriptors(gray1, gray2, feature_detector, scale_factor, logger, SIFT_params):
+    kp1_full = []
+    kp2_full = []
+    norm_type = cv2.NORM_L2
+    
+    # TODO: different interpolation method?
+    resize1 = cv2.resize(gray1, (0, 0), fx=scale_factor, fy=scale_factor)
+    resize2 = cv2.resize(gray2, (0, 0), fx=scale_factor, fy=scale_factor)
+
+    start = time.time()
+    if feature_detector == "SIFT":
+        kp1, des1, kp2, des2 = detect_and_compute_sift(resize1, resize2, SIFT_params=SIFT_params)
+    elif feature_detector == "ORB":
+        kp1, des1, kp2, des2 = detect_and_compute_orb(resize1, resize2)
+        # ORB descriptors are binary, so NORM_HAMMING is recommended
+        norm_type = cv2.NORM_HAMMING
+    elif feature_detector == "FAST_BRIEF":
+        kp1, des1, kp2, des2 = detect_and_compute_fast_brief(resize1, resize2)
+        # ditto
+        norm_type = cv2.NORM_HAMMING
+    elif feature_detector == "FAST_BRISK":
+        kp1, des1, kp2, des2 = detect_and_compute_fast_brisk(resize1, resize2)
+        # ditto
+        norm_type = cv2.NORM_HAMMING
+    end = time.time()
+    logger.log(f"Feature Detection took {end - start} seconds.", level="INFO")
+
+    if des1 is None or des2 is None:
+        if des1 is None and des2 is None:
+            logger.log("No descriptors found in either image.", level="BUG")
+        elif des1 is None:
+            logger.log("No descriptors found in first image.", level="BUG")
+        else:
+            logger.log("No descriptors found in second image.", level="BUG")
+        return None, None, None, None, norm_type  # signal failure
+
+    logger.log(f"Number of descriptors in template: {des1.shape if hasattr(des1,'shape') else '?'} "
+            f"and in overview: {des2.shape if hasattr(des2,'shape') else '?'}")
+
+    for kp in kp1:
+        kp1_full.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
+    
+    for kp in kp2:
+        kp2_full.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
+
+    # TODO: implement FLANN based matcher, make this matching stuff its own function
+    if len(des2) > 2 ** 18:
+        des2 = des2[: 2 ** 18 - 10]
+
+    return kp1_full, kp2_full, des1, des2, norm_type
+
+
+# Shape Transformations and Utilities
 
 def crop_rotated_from_yup(image, tl_yup, br_yup, rotation_deg, logger=None):
     """
@@ -258,10 +312,6 @@ def remove_reflection(matrix):
         matrix[:, :2] *= -1
         return matrix, False
     return matrix, True
-
-
-def normalize_angle_deg(a: float) -> float:
-    return float(a) % 360.0
 
 
 def bounding_box_proportion_check(pwidth, pheight, nwidth, nheight, logger):
@@ -329,89 +379,6 @@ def bounding_box_calculation(M, img1, img2, prev_roi, logger):
     return ntl, nbr, good_match, translation
 
 
-def to_gray(image):
-    """
-    Converts image to gray if the image is not already gray.
-    """
-    if not len(image.shape) == 2:
-        gray1 = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    else:
-        gray1 = image
-    
-    return gray1
-
-
-def compute_features_and_descriptors(gray1, gray2, feature_detector, scale_factor, logger, SIFT_params):
-    kp1_full = []
-    kp2_full = []
-    norm_type = cv2.NORM_L2
-    
-    # TODO: different interpolation method?
-    resize1 = cv2.resize(gray1, (0, 0), fx=scale_factor, fy=scale_factor)
-    resize2 = cv2.resize(gray2, (0, 0), fx=scale_factor, fy=scale_factor)
-
-    start = time.time()
-    if feature_detector == "SIFT":
-        kp1, des1, kp2, des2 = detect_and_compute_sift(resize1, resize2, SIFT_params=SIFT_params)
-    elif feature_detector == "ORB":
-        kp1, des1, kp2, des2 = detect_and_compute_orb(resize1, resize2)
-        # ORB descriptors are binary, so NORM_HAMMING is recommended
-        norm_type = cv2.NORM_HAMMING
-    elif feature_detector == "FAST_BRIEF":
-        kp1, des1, kp2, des2 = detect_and_compute_fast_brief(resize1, resize2)
-        # ditto
-        norm_type = cv2.NORM_HAMMING
-    elif feature_detector == "FAST_BRISK":
-        kp1, des1, kp2, des2 = detect_and_compute_fast_brisk(resize1, resize2)
-        # ditto
-        norm_type = cv2.NORM_HAMMING
-    end = time.time()
-    logger.log(f"Feature Detection took {end - start} seconds.", level="INFO")
-
-    if des1 is None or des2 is None:
-        if des1 is None and des2 is None:
-            logger.log("No descriptors found in either image.", level="BUG")
-        elif des1 is None:
-            logger.log("No descriptors found in first image.", level="BUG")
-        else:
-            logger.log("No descriptors found in second image.", level="BUG")
-        return None, None, None, None, norm_type  # signal failure
-
-    logger.log(f"Number of descriptors in template: {des1.shape if hasattr(des1,'shape') else '?'} "
-            f"and in overview: {des2.shape if hasattr(des2,'shape') else '?'}")
-
-
-    for kp in kp1:
-        kp1_full.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
-    
-    for kp in kp2:
-        kp2_full.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
-
-    # des1 = np.float32(des1)
-    # des2 = np.float32(des2)
-
-    # Checks for max for brute force matcher
-    # if len(kp2_full) > 2 **18:
-    #     logger.log("Using flann based matcher")
-    #     FLANN_INDEX_KDTREE = 1
-    #     if feature_detector == "SIFT":
-    #         index_params = dict(algorithm = FLANN_INDEX_KDTREE, trees = 5)
-    #     else:
-    #         index_params = dict(algorithm = 6, table_number = 6, key_size = 12, multi_probe_level = 1)
-    #     search_params = dict(checks=50)   # or pass empty dictionary
-        
-    #     flann = cv2.FlannBasedMatcher(index_params,search_params)
-        
-    #     matches = flann.knnMatch(des1,des2,k=2)
-    # else:
-
-    # TODO: implement FLANN based matcher, make this matching stuff its own function
-    if len(des2) > 2 ** 18:
-        des2 = des2[: 2 ** 18 - 10]
-
-    return kp1_full, kp2_full, des1, des2, norm_type
-
-
 def estimate_rotation_deg_from_affine(M):
     """
     Extract rotation angle (degrees, CCW) from a 2x3 affine matrix.
@@ -431,9 +398,94 @@ def estimate_rotation_deg_from_affine(M):
         angle_deg += 360.0
     return angle_deg
 
+# General Utilities
 
+def normalize_angle_deg(a: float) -> float:
+    return float(a) % 360.0
+
+
+def to_gray(image):
+    """
+    Converts image to gray if the image is not already gray.
+    """
+    if not len(image.shape) == 2:
+        gray1 = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    else:
+        gray1 = image
+    
+    return gray1
+
+
+def apply_CLAHE(img, clip_limit=2.0, tile_grid_size=(8,8)):
+    gray = to_gray(img)
+    clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=tile_grid_size)
+    return clahe.apply(gray)
+
+
+def apply_gaussian_blur(img, kernel_size=(5,5)):
+    return cv2.GaussianBlur(img, kernel_size, 0)
+
+
+def apply_preprocessing(img, params):
+    """
+    Apply optional CLAHE (on grayscale) and optional Gaussian blur.
+    - CLAHE first (on gray) -> then blur
+    Returns a grayscale image.
+    """
+    gray = to_gray(img)
+    if params.get("use_clahe", False):
+        clip = float(params.get("clahe_clip", 2.0))
+        grid_x = int(params.get("clahe_grid_x", 8))
+        grid_y = int(params.get("clahe_grid_y", 8))
+        clahe = cv2.createCLAHE(clipLimit=clip, tileGridSize=(grid_x, grid_y))
+        gray = clahe.apply(gray)
+
+    if params.get("use_blur", False):
+        k = int(params.get("blur_kernel", 5))
+        k = k if k % 2 == 1 else (k + 1)  # kernel must be odd
+        gray = cv2.GaussianBlur(gray, (k, k), 0)
+    return gray
+
+
+def point_in_box(point, tl, br):
+    if point[0] >= tl[0] and point[1] <= tl[1] and point[0] <= br[0] and point[1] >= br[1]:
+        return True
+    return False
+
+
+def get_metrics(name, true_top_left, true_bottom_right, curr_top_left, curr_bottom_right, data, logger):
+    detector = data["Feature Detector"]
+    template_kp = data["Template Key Points"]
+    overview_kp = data["Overview Key Points"]
+    matches = data["Matches"]
+    spm = data["Source Points for Matches"]
+    dpm = data["Destination Points for Matches"]
+    inliers = data["Inliers"]
+    
+    logger.log(f"Metrics for {name}: ")
+    logger.log(f"Number of Key Points in Template: {len(template_kp)}")
+    logger.log(f"Number of Key Points in Overview: {len(overview_kp)}")
+    logger.log(f"Number of Matches: {len(matches)}")
+
+    correct_matches = 0
+    for i in dpm:
+        # print(f"For {name}. Point {i[0]} is in {true_top_left, true_bottom_right}. Tot count = {count}")
+        if point_in_box(i[0], true_top_left, true_bottom_right):
+            correct_matches += 1
+    logger.log(f"True Bounding Box Matches Count : {correct_matches}")
+    incorrect_matches = len(matches) - correct_matches
+    logger.log(f"False Bounding Box Matches Count : {len(matches) - correct_matches}")
+
+    matches_used = 0
+    for i in dpm:
+        if point_in_box(i[0], curr_top_left, curr_bottom_right):
+            matches_used += 1
+    logger.log(f"Current Bounding Box Matches Count : {matches_used}")
+
+    return (correct_matches, incorrect_matches, matches_used)
 
 # template matching function
+
 def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, logger, section_number, SIFT_params = None):
     """
     Stitches two images, img1 is the template, i.e. its already cropped
@@ -830,85 +882,12 @@ def add_buffer_to_template(image, vertical_buffer, horizontal_buffer, top_left, 
     new_top_left = list(top_left)
     new_bottom_right = list(bottom_right)
 
-    # Vertical (row) adjustment
     new_top_left[0] = max(0, top_left[0] - vertical_buffer)
     new_bottom_right[0] = min(s[0] - 1, bottom_right[0] + vertical_buffer)
-
-    # Horizontal (column) adjustment
     new_top_left[1] = max(0, top_left[1] + horizontal_buffer)
     new_bottom_right[1] = min(s[1] - 1, bottom_right[1] - horizontal_buffer)
 
     return new_top_left, new_bottom_right
-
-
-
-def apply_CLAHE(img, clip_limit=2.0, tile_grid_size=(8,8)):
-    gray = to_gray(img)
-    clahe = cv2.createCLAHE(clipLimit=clip_limit, tileGridSize=tile_grid_size)
-    return clahe.apply(gray)
-
-
-def apply_gaussian_blur(img, kernel_size=(5,5)):
-    return cv2.GaussianBlur(img, kernel_size, 0)
-
-
-def apply_preprocessing(img, params):
-    """
-    Apply optional CLAHE (on grayscale) and optional Gaussian blur.
-    - CLAHE first (on gray) -> then blur
-    Returns a grayscale image.
-    """
-    gray = to_gray(img)
-    if params.get("use_clahe", False):
-        clip = float(params.get("clahe_clip", 2.0))
-        grid_x = int(params.get("clahe_grid_x", 8))
-        grid_y = int(params.get("clahe_grid_y", 8))
-        clahe = cv2.createCLAHE(clipLimit=clip, tileGridSize=(grid_x, grid_y))
-        gray = clahe.apply(gray)
-
-    if params.get("use_blur", False):
-        k = int(params.get("blur_kernel", 5))
-        k = k if k % 2 == 1 else (k + 1)  # kernel must be odd
-        gray = cv2.GaussianBlur(gray, (k, k), 0)
-    return gray
-
-
-def point_in_box(point, tl, br):
-    if point[0] >= tl[0] and point[1] <= tl[1] and point[0] <= br[0] and point[1] >= br[1]:
-        return True
-    return False
-
-
-def get_metrics(name, true_top_left, true_bottom_right, curr_top_left, curr_bottom_right, data, logger):
-    detector = data["Feature Detector"]
-    template_kp = data["Template Key Points"]
-    overview_kp = data["Overview Key Points"]
-    matches = data["Matches"]
-    spm = data["Source Points for Matches"]
-    dpm = data["Destination Points for Matches"]
-    inliers = data["Inliers"]
-    
-    logger.log(f"Metrics for {name}: ")
-    logger.log(f"Number of Key Points in Template: {len(template_kp)}")
-    logger.log(f"Number of Key Points in Overview: {len(overview_kp)}")
-    logger.log(f"Number of Matches: {len(matches)}")
-
-    correct_matches = 0
-    for i in dpm:
-        # print(f"For {name}. Point {i[0]} is in {true_top_left, true_bottom_right}. Tot count = {count}")
-        if point_in_box(i[0], true_top_left, true_bottom_right):
-            correct_matches += 1
-    logger.log(f"True Bounding Box Matches Count : {correct_matches}")
-    incorrect_matches = len(matches) - correct_matches
-    logger.log(f"False Bounding Box Matches Count : {len(matches) - correct_matches}")
-
-    matches_used = 0
-    for i in dpm:
-        if point_in_box(i[0], curr_top_left, curr_bottom_right):
-            matches_used += 1
-    logger.log(f"Current Bounding Box Matches Count : {matches_used}")
-
-    return (correct_matches, incorrect_matches, matches_used)
 
 
 def test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings, prev_rotation_deg=0.0):
@@ -1144,75 +1123,8 @@ def ssim_test(template, full_image, top_left, bottom_right):
 
     # draw_image(full_image, "SSIM TEST", [(top_left, bottom_right), (ntl, nbr)], True)
 
-     
 
-
-# def perceptual_hash(image):
-#     """Compute the perceptual hash (pHash) of an image."""
-#     return imagehash.phash(Image.fromarray(image))
-
-# def compute_phash_heatmap(large_image, small_image):
-#     """
-#     Compute perceptual hash (pHash) similarity at each position where 
-#     the small image can slide over the large image.
-#     """
-#     gray_large, gray_small = to_gray(large_image), to_gray(small_image)
-
-#     h_small, w_small = gray_small.shape
-#     h_large, w_large = gray_large.shape
-
-#     phash_map = np.zeros((h_large - h_small + 1, w_large - w_small + 1))
-
-#     small_hash = perceptual_hash(gray_small)
-
-#     for y in range(h_large - h_small + 1):
-#         for x in range(w_large - w_small + 1):
-#             window = gray_large[y:y + h_small, x:x + w_small]
-#             window_hash = perceptual_hash(window)
-
-#             # Compute normalized similarity (1 - Hamming distance)
-#             similarity = 1 - (small_hash - window_hash) / len(small_hash.hash)**2
-#             phash_map[y, x] = similarity  # Store similarity score
-
-#     return phash_map
-
-# def plot_phash_3d(phash_map):
-#     """Plot perceptual hash similarity values as a 3D surface."""
-#     fig = plt.figure(figsize=(10, 7))
-#     ax = fig.add_subplot(111, projection='3d')
-
-#     X = np.arange(phash_map.shape[1])
-#     Y = np.arange(phash_map.shape[0])
-#     X, Y = np.meshgrid(X, Y)
-
-#     ax.plot_surface(X, Y, phash_map, cmap='viridis')
-#     ax.set_xlabel('X (Sliding Window Position)')
-#     ax.set_ylabel('Y (Sliding Window Position)')
-#     ax.set_zlabel('pHash Similarity')
-#     ax.set_title('pHash Similarity Map')
-
-#     plt.show()
-
-# def compare_imgs_phash(old, new):
-#     larger, smaller = identify_larger_image(old, new)
-
-#     smaller = crop_edges(smaller, crop_size=30)
-
-#     phash_hm = compute_phash_heatmap(larger, smaller)
-
-#     plot_phash_3d(phash_hm)
-
-# def phash_test(template, full_image, top_left, bottom_right):
-#     translation = bottom_right[1] - top_left[1] + 3
-#     ntl = (top_left[0], top_left[1] + translation)
-#     nbr = (bottom_right[0], bottom_right[1] + translation)
-
-#     test_region_no_feature = full_image[int(nbr[1]):int(ntl[1]), int(ntl[0]):int(nbr[0])]
-
-#     draw_image(full_image, "Phash TEST", [(top_left, bottom_right), (ntl, nbr)], True)
-
-#     compare_imgs_phash(template, test_region_no_feature)
-
+# TODO: Perceptual HASH
 
 def validate_ssim_match(ssim_map, threshold=0.8, min_prominence=0.1):
     max_ssim = np.max(ssim_map)  # Highest similarity score
@@ -1501,17 +1413,6 @@ def main():
             logger.log("No image ID provided.")
 
         section_number = (dir_size(output_folder) // 2) + 1
-
-        # run_matching = True
-
-        # autofocus_flag_path = os.path.join(BASE, "autofocus_flag.txt")
-        # autofocus_json_path = os.path.join(BASE, "last_autofocus_output.json")
-
-        # if os.path.exists(autofocus_flag_path):
-        #     with open(autofocus_flag_path, "r") as f:
-        #         autofocus_flag = f.read().strip()
-        #         if autofocus_flag == "True":
-        #             run_matching = False
 
         if previous_state == "runningAutoFocus":
             # Second iteration: Analyze overview image and request ROI imaging
