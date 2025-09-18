@@ -1423,7 +1423,8 @@ def main():
     log_output_file = f"{BASE}\\logs"
     bboxes_folder = f"{BASE}\\bbox_images"
     matches_folder = f"{BASE}\\match_images"
-    global stig_counter_path = f"{BASE}\\stig_counter.txt"
+    global stig_counter_path 
+    stig_counter_path = f"{BASE}\\stig_counter.txt"
 
 
     logger = Logger(file_name="logs.txt", log_dir= log_output_file)
