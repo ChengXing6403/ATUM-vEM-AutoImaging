@@ -100,6 +100,13 @@ def load_params_from_ui_format(params_path):
         "edgeThreshold": 1000,
         "contrastThreshold": 0.04,
         "sigma": 1.6
+        "feature_detector": "FAST_BRIEF",   # ["FAST_BRIEF", "FAST_BRISK", "SIFT"]
+        "use_clahe": False,
+        "clahe_clip": 2.0,
+        "clahe_grid_x": 8,
+        "clahe_grid_y": 8,
+        "use_blur": False,
+        "blur_kernel": 5
     }
 
     if not os.path.exists(params_path):
@@ -432,12 +439,14 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     Stitches two images, img1 is the template, i.e. its already cropped
     """
     data = {}
-    gray1, gray2 = to_gray(img1), to_gray(img2)  
+    gray1 = apply_preprocessing(img1, UI_PARAMS)
+    gray2 = apply_preprocessing(img2, UI_PARAMS) 
     good_match = True
     translation = (0, 0)
     
     # Use defined detector to detect and compute key points and descriptors
-    SIFT_params = SIFT_PARAMS # Hard code to take settings from UI
+    if SIFT_params is None:
+        SIFT_params = SIFT_PARAMS # Hard code to take settings from UI
     kp1_full, kp2_full, des1, des2, norm_type = compute_features_and_descriptors(gray1, gray2, feature_detector, scale_factor, logger, SIFT_params)
 
     data["Feature Detector"] = feature_detector
@@ -843,6 +852,27 @@ def apply_gaussian_blur(img, kernel_size=(5,5)):
     return cv2.GaussianBlur(img, kernel_size, 0)
 
 
+def apply_preprocessing(img, params):
+    """
+    Apply optional CLAHE (on grayscale) and optional Gaussian blur.
+    - CLAHE first (on gray) -> then blur
+    Returns a grayscale image.
+    """
+    gray = to_gray(img)
+    if params.get("use_clahe", False):
+        clip = float(params.get("clahe_clip", 2.0))
+        grid_x = int(params.get("clahe_grid_x", 8))
+        grid_y = int(params.get("clahe_grid_y", 8))
+        clahe = cv2.createCLAHE(clipLimit=clip, tileGridSize=(grid_x, grid_y))
+        gray = clahe.apply(gray)
+
+    if params.get("use_blur", False):
+        k = int(params.get("blur_kernel", 5))
+        k = k if k % 2 == 1 else (k + 1)  # kernel must be odd
+        gray = cv2.GaussianBlur(gray, (k, k), 0)
+    return gray
+
+
 def point_in_box(point, tl, br):
     if point[0] >= tl[0] and point[1] <= tl[1] and point[0] <= br[0] and point[1] >= br[1]:
         return True
@@ -935,8 +965,12 @@ def template_matching(template, image, prev_roi, section_number, logger):
     """
     # TODO: changing scale can cause some error
     # TODO: Fast breif computes features with some smaller boundry
-    name = "FASTB OG"
-    top_left, bottom_right, good_match, translation, data, M = stitch_images(template, image, name, prev_roi, 1, "FAST_BRIEF", logger, section_number)
+    detector = FEATURE_DETECTOR
+    name = f"{detector}_RUN"
+    top_left, bottom_right, good_match, translation, data, M = stitch_images(
+        template, image, name, prev_roi, 1.0, detector, logger, section_number,
+        SIFT_params=SIFT_PARAMS if detector == "SIFT" else None
+    )
     
     # Assume the FAST match is correct, in bounds. This is to create metrics
     truetop_left, truebottom_right = top_left, bottom_right
@@ -1420,9 +1454,13 @@ def main():
     
     params_path = os.path.join(BASE, "params.json")
     params = load_params_from_ui_format(params_path)
+    global UI_PARAMS
+    UI_PARAMS = params
 
     global BUFFER4WIDTHHEIGTPERCENTAGE, FOVO, DWELLO, PIXELCO, FOVR, DWELLR, PIXELCR, SIFT_PARAMS
     global ROTATION_VALUE, OFFSET_X, OFFSET_Y, WIDTH_VAL, HEIGHT_VAL, MAX_ATTEMPTS, HALF_RANGE_VAL, STEP_SIZE
+    global FEATURE_DETECTOR
+    FEATURE_DETECTOR = params.get("feature_detector", "FAST_BRIEF")
 
     # Map UI param names to your internal variable names:
     BUFFER4WIDTHHEIGTPERCENTAGE = params.get("buffer_width_percentage", 20) / 100.0  # convert % to fraction
