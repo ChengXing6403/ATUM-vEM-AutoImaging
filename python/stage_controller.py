@@ -196,6 +196,40 @@ def detect_and_compute_fast_brisk(img1, img2):
 
 # Shape Transformations
 
+
+def crop_rotated_from_yup(image, tl_yup, br_yup, rotation_deg, logger=None):
+    """
+    Returns a rectified (rotation-aware) crop of the ROI defined by (tl, br, angle).
+    - tl_yup, br_yup: (x, y_up) corners of the *unrotated* box defining width/height.
+    - rotation_deg: CCW degrees.
+    Output is an image of size (h, w) aligned with the ROI.
+    """
+    H, W = image.shape[:2]
+
+    # width/height in your (x, y_up) space
+    w = float(br_yup[0] - tl_yup[0])
+    h = float(tl_yup[1] - br_yup[1])
+    if w <= 0 or h <= 0:
+        if logger: logger.log(f"crop_rotated_from_yup: non-positive size w={w}, h={h}", "WARN")
+        return None
+
+    # 4 ROI corners in *screen* coords (x right, y down), with rotation applied
+    poly = rotated_poly_from_aabb_yup(image, tl_yup, br_yup, rotation_deg)  # shape (4,2), order [tl,tr,br,bl] in screen coords
+
+    # Build an affine that maps the rotated ROI to an axis-aligned rectangle (0,0)-(w,h)
+    # Use three points: tl -> (0,0), tr -> (w,0), br -> (w,h)
+    src = np.float32([poly[0], poly[1], poly[2]])           # screen coords
+    dst = np.float32([[0, 0], [w, 0], [w, h]])              # rectified coords
+
+    M = cv2.getAffineTransform(src, dst)
+    warped = cv2.warpAffine(
+        image, M, (int(round(w)), int(round(h))),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REPLICATE
+    )
+    return warped
+
+
 def transform_point(matrix, point):
     """
     Partial affine transform with homogenous coordinates.
@@ -424,7 +458,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     dst_pts = np.float32([kp2_full[m.trainIdx].pt for m in matches]).reshape(-1, 1, 2)
     M, inliers = cv2.estimateAffinePartial2D(src_pts, dst_pts) #RANSAC is default method
 
-    data["Source Points for Matches"] = dst_pts
+    data["Source Points for Matches"] = src_pts
     data["Destination Points for Matches"] = dst_pts
     data["Inliers"] = inliers
 
@@ -765,7 +799,7 @@ def process_first_image(image_path, img_name, output_folder, section_number, log
             continue
 
         # keypoints, descriptors = perform_sift_ROI(image, top_left, bottom_right)
-        cropped_image = image[int(bottom_right[1]):int(top_left[1]), int(top_left[0]):int(bottom_right[0])]
+        cropped_image = crop_rotated_from_yup(image, top_left, bottom_right, 0, logger=logger)
 
         logger.log("Drawing Image with Matched Box.", level="INFO")
         poly = rot if rot is not None else rotated_poly_from_aabb_yup(image, top_left, bottom_right, 0.0)
@@ -871,16 +905,17 @@ def test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logg
     ctop_left = closest_valid_point(image, top_left)
     cbottom_right = closest_valid_point(image, bottom_right)
 
-    cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
+    delta_theta = estimate_rotation_deg_from_affine(M)
+    new_rotation_deg = normalize_angle_deg(prev_rotation_deg + delta_theta)
+    logger.log(f"[{name}] prev rot {prev_rotation_deg:.2f}, diff {delta_theta:.2f}, new {new_rotation_deg:.2f}")
+
+    cropped_image = crop_rotated_from_yup(image, ctop_left, cbottom_right, new_rotation_deg, logger=logger)
 
     if int(cbottom_right[1]) > int(ctop_left[1]) or int(ctop_left[0]) > int(cbottom_right[0]):
         return good_match, translation, matching_metrics
 
     draw_overlay(cropped_image, f"Cropped Image for {name}", logger=logger)
 
-    delta_theta = estimate_rotation_deg_from_affine(M)
-    new_rotation_deg = normalize_angle_deg(prev_rotation_deg + delta_theta)
-    logger.log(f"[{name}] prev rot {prev_rotation_deg:.2f}, diff {delta_theta:.2f}, new {new_rotation_deg:.2f}°")
 
     jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right, new_rotation_deg)
 
@@ -908,8 +943,6 @@ def template_matching(template, image, prev_roi, section_number, logger):
     get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
     poly_true = rotated_poly_from_aabb_yup(image, truetop_left, truebottom_right, 0.0)
     draw_overlay(image, f"True Bounding Box Based on {name}", [poly_true], logger=logger)
-    cropped_image = image[int(truebottom_right[1]):int(truetop_left[1]), int(truetop_left[0]):int(truebottom_right[0])]
-    draw_overlay(cropped_image, f"True Cropped Image for {name}", logger=logger)
 
     delta_theta = estimate_rotation_deg_from_affine(M)
 
@@ -1238,16 +1271,16 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
 
     logger.log("Drawing Image with Matched Box.", level="INFO")
     new_rot_deg = (prev_rot_deg + delta_theta) % 360.0
-    poly_next = rotated_poly_from_aabb_yup(image, top_left, bottom_right, new_rot_deg)
+    poly_next   = rotated_poly_from_aabb_yup(image, top_left, bottom_right, new_rot_deg)
     draw_overlay(image, f"BB_{section_number}", [poly_next], section_number=section_number, logger=logger)
 
+    cropped_image = crop_rotated_from_yup(image, top_left, bottom_right, new_rot_deg, logger=logger)
+    draw_overlay(cropped_image, f"Cropped Image for {img_name}", logger=logger)
 
     ctop_left = closest_valid_point(image, top_left)
     cbottom_right = closest_valid_point(image, bottom_right)
 
     # Splice number of rows by y value of points. Splice number of columns by x value of points.
-    cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
-
     logger.log(f"Prev rotation: {prev_rot_deg:.2f} deg, diff: {delta_theta:.2f} deg, New: {new_rot_deg:.2f} deg")
 
     # compare_imgs(old_cropped_image, cropped_image)
