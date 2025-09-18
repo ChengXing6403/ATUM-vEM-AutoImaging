@@ -78,6 +78,64 @@ def generate_run_af_json():
         }
     }
 
+
+def generate_run_as_json():
+    return {
+        "Status": {
+            "Command": "Continue"
+        },
+        "AutoFocus": {
+            "StackName": "As",
+            "Settings": {
+                "Shape": {
+                    "Beam": {"Name": "SEM"},
+                    "Probe": {"Id": "Do not change"},
+                    "Geometries": [
+                        {
+                            "Rectangle": {
+                                "Rotation": {"Unit": "deg", "Value": 0.0},
+                                "Offset": {
+                                    "X": {"Unit": "m", "Value": 0.0},
+                                    "Y": {"Unit": "m", "Value": 0.0}
+                                },
+                                "Width": {"Unit": "m", "Value": 10E-6},
+                                "Height": {"Unit": "m", "Value": 10E-6}
+                            }
+                        }
+                    ]
+                },
+                "Apply": True,
+                "AutofocusSettings": {
+                    "MaxAttempts": MAX_ATTEMPTS_STIG,
+                    "Convergence": {"Unit": "m", "Value": RANGE_STIG},
+                    "Step": {"Unit": "m", "Value": STEP_SIZE_STIG},
+                    "Mode": "Explicit"
+                }
+            }
+        }
+    }
+
+
+def read_stig_counter() -> int:
+    try:
+        with open(stig_counter_path, "r") as f:
+            return int(f.read().strip())
+    except Exception:
+        return 0
+
+def write_stig_counter(v: int):
+    try:
+        with open(stig_counter_path, "w") as f:
+            f.write(str(int(v)))
+    except Exception:
+        pass
+
+def should_run_stig() -> bool:
+    if STIG_EVERY_N <= 0:
+        return False
+    return read_stig_counter() >= (STIG_EVERY_N - 1)
+
+
 # Monitor Communication
 
 def load_params_from_ui_format(params_path):
@@ -95,18 +153,25 @@ def load_params_from_ui_format(params_path):
         "sift_sigma": 1.6,
         "sift_contrastThreshold": 0.04,
         "sift_nOctaveLayers": 3,
-        # legacy or old keys for backward compatibility
         "FOV": 100,
         "edgeThreshold": 1000,
         "contrastThreshold": 0.04,
-        "sigma": 1.6
+        "sigma": 1.6,
         "feature_detector": "FAST_BRIEF",   # ["FAST_BRIEF", "FAST_BRISK", "SIFT"]
         "use_clahe": False,
         "clahe_clip": 2.0,
         "clahe_grid_x": 8,
         "clahe_grid_y": 8,
         "use_blur": False,
-        "blur_kernel": 5
+        "blur_kernel": 5,
+        "af_off_area": False,
+        "af_max_attempts": 3,
+        "af_half_range": 1e-5,
+        "af_step": 3e-6,
+        "stig_every_n": 3,
+        "as_max_attempts": 2,
+        "as_convergence": 1e-6,
+        "as_step": 1e-6
     }
 
     if not os.path.exists(params_path):
@@ -651,9 +716,9 @@ def cordConversion_normalized_to_pixel(image, item):
       - aabb_tlbr: ((tl_x, tl_y_up), (br_x, br_y_up)) axis-aligned bbox in your existing (x, y_up) convention
     """
     if image is None or not hasattr(image, 'shape'):
-        return None, None
+        return None, None, None
     if 'Rectangle' not in item:
-        return None, None
+        return None, None, None
 
     rect = item['Rectangle']
     try:
@@ -663,7 +728,7 @@ def cordConversion_normalized_to_pixel(image, item):
         height_n   = float(rect['Height']['Value'])        # normalized (fraction height)
         rotation_d = float(rect['Rotation']['Value'])      # degrees CCW
     except Exception:
-        return None, None
+        return None, None, None
 
     H, W = image.shape[:2]
 
@@ -702,7 +767,7 @@ def cordConversion_normalized_to_real(jsons_geo):
     """ 
 
     # I dont define a diff detector to be used for autofunctions.
-    global FOV
+    global FOVR, DWELLR, PIXELCR, UI_PARAMS
     real_coordinates = {
         "Status": {
             "Command": "Continue"
@@ -768,7 +833,8 @@ def cordConversion_normalized_to_real(jsons_geo):
         # Append to geometries list
         real_coordinates["StackImage"]["Settings"]["Image"]["Geometries"].append(rectangle)
 
-    shiftx = 0
+    af_off = bool(UI_PARAMS.get("af_off_area", False))
+    shiftx = (2.0 * real_w) if af_off else 0.0
     shifty = 0
 
     # Set regions for autofunctions to run, where we shift by this value.
@@ -1357,11 +1423,13 @@ def main():
     log_output_file = f"{BASE}\\logs"
     bboxes_folder = f"{BASE}\\bbox_images"
     matches_folder = f"{BASE}\\match_images"
+    stig_counter_path = f"{BASE}\\stig_counter.txt"
+
 
     logger = Logger(file_name="logs.txt", log_dir= log_output_file)
     logger.log(f"Program Started")
     logger.log(f"Processing iteration {iteration} with image ID {image_id}")
-    logger.log(f"System input: ", sys.argv)
+    logger.log(f"System input: {sys.argv}")
 
     
     params_path = os.path.join(BASE, "params.json")
@@ -1370,8 +1438,11 @@ def main():
     UI_PARAMS = params
 
     global BUFFER4WIDTHHEIGTPERCENTAGE, FOVO, DWELLO, PIXELCO, FOVR, DWELLR, PIXELCR, SIFT_PARAMS
-    global ROTATION_VALUE, OFFSET_X, OFFSET_Y, WIDTH_VAL, HEIGHT_VAL, MAX_ATTEMPTS, HALF_RANGE_VAL, STEP_SIZE
+    global ROTATION_VALUE, OFFSET_X, OFFSET_Y, WIDTH_VAL, HEIGHT_VAL
     global FEATURE_DETECTOR
+    global stig_counter_path  # file path used by read/write functions
+    global STIG_EVERY_N, MAX_ATTEMPTS_STIG, RANGE_STIG, STEP_SIZE_STIG
+    global MAX_ATTEMPTS, HALF_RANGE_VAL, STEP_SIZE
     FEATURE_DETECTOR = params.get("feature_detector", "FAST_BRIEF")
 
     # Map UI param names to your internal variable names:
@@ -1394,6 +1465,10 @@ def main():
     HALF_RANGE_VAL = params.get("af_half_range", 1E-5)
     STEP_SIZE = params.get("af_step", 3E-6)
 
+    STIG_EVERY_N      = int(params.get("stig_every_n", 3))
+    MAX_ATTEMPTS_STIG = int(params.get("as_max_attempts", 2))
+    RANGE_STIG        = float(params.get("as_convergence", 1e-6))  # meters
+    STEP_SIZE_STIG    = float(params.get("as_step", 1e-6))         # meters
 
     if previous_state == "runningMoveStageXy":
         # First iteration: Move stage and request an overview image
@@ -1416,6 +1491,15 @@ def main():
 
         if previous_state == "runningAutoFocus":
             # Second iteration: Analyze overview image and request ROI imaging
+
+            # After AF: decide whether to run Auto-Stig
+            if should_run_stig():
+                logger.log("Auto-Stig due: issuing AS JSON.", "INFO")
+                RUN_AS_JSON = generate_run_as_json()  # uses MAX_ATTEMPTS_STIG, RANGE_STIG, STEP_SIZE_STIG
+                print(json.dumps(RUN_AS_JSON, indent=4))
+                write_stig_counter(0)  # reset cycle the moment we dispatch AS
+                return  # we’ll come back on the Auto-Stig completion state
+
         
             cv2.imwrite(os.path.join(overview_folder, f"overview_{section_number}.tif"), imagei)
             overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
@@ -1437,6 +1521,32 @@ def main():
                 # print(json.dumps(fjson, indent=4))
             print(json.dumps(fjson, indent=4))
 
+        elif previous_state == "runningAutoStig":
+            # Same ROI imaging sequence as after AF:
+            cv2.imwrite(os.path.join(overview_folder, f"overview_{section_number}.tif"), imagei)
+            overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith("tif")])
+
+            if not overview_images_list:
+                print("No images found in input folder.")
+                return
+
+            if dir_size(output_folder) == 0:
+                jsons_geo = process_first_image(
+                    os.path.join(overview_folder, overview_images_list[0]),
+                    overview_images_list[0], output_folder, section_number, logger
+                )
+                fjson = cordConversion_normalized_to_real(jsons_geo)
+            else:
+                _ = overview_images_list[1:]
+                jsons_geo = process_next_image(
+                    os.path.join(overview_folder, overview_images_list[-1]),
+                    overview_images_list[-1], output_folder, section_number, logger
+                )
+                fjson = cordConversion_normalized_to_real(jsons_geo)
+
+            print(json.dumps(fjson, indent=4))
+
+        
         elif previous_state == "runningGrabImage" and iteration >= 2: 
             # We perform QA repetitivly until we pass to next section.
             # Further iterations: Perform QA or progressive imaging. Assume first image is in focus
@@ -1453,6 +1563,9 @@ def main():
                         ]
                     }
                 }
+
+                cnt = read_stig_counter()
+                write_stig_counter(cnt + 1)
 
                 aq_path = os.path.join(AQoutput_folder, f"acquired_{section_number - 1}.tif")
                 cv2.imwrite(aq_path, imagei)

@@ -15,6 +15,7 @@ bbox_folder = os.path.join(BASE, "bbox_images")
 meta_folder =  os.path.join(BASE, "templates_and_metadata")
 params_path = os.path.join(BASE, "params.json")
 autofocus_flag_path = os.path.join(BASE, "autofocus_flag.txt")
+stig_counter_path = os.path.join(BASE, "stig_counter.txt")
 
 # --- UI Class ---
 class PersistentMonitorUI:
@@ -86,6 +87,11 @@ class PersistentMonitorUI:
             "clahe_grid_y": 8,
             "use_blur": False,
             "blur_kernel": 5
+            "stig_every_n": 3,        # run AS every n sections
+            "as_max_attempts": 2,
+            "as_convergence": 1e-6,   # meters
+            "as_step": 1e-6,          # meters
+            "af_off_area": False
         }
         if not os.path.exists(params_path):
             return defaults
@@ -149,6 +155,11 @@ class PersistentMonitorUI:
         self.section_count = 0
         self.section_slider.config(to=0)
         self.image_label.config(image='', text="Folders cleared", fg="gray")
+        try:
+            with open(stig_counter_path, "w") as f:
+                f.write("0")
+        except Exception as e:
+            print(f"Warning: could not reset stig counter: {e}")
         messagebox.showinfo("Done", "Data folders cleared (except logs).")
 
 
@@ -241,6 +252,11 @@ class PersistentMonitorUI:
         entry_bk.pack(side=tk.RIGHT)
         self.entries["blur_kernel"] = entry_bk
 
+        af_off_var = tk.BooleanVar(value=self.params.get("af_off_area", False))
+        ttk.Checkbutton(misc_frame, text="AF off area (shift AF/AS 2× width right)", variable=af_off_var).pack(anchor="w")
+        # make sure you store it on save:
+        self.params["af_off_area"] = af_off_var.get()
+
         # SIFT Params
         sift_frame = make_section(right_frame, "SIFT Parameters")
         make_param_input(sift_frame, "Edge Threshold", "sift_edgeThreshold")
@@ -254,6 +270,12 @@ class PersistentMonitorUI:
         make_param_input(af_frame, "Half Range (m)", "af_half_range")
         make_param_input(af_frame, "Step Size (m)", "af_step")
 
+        # Auto-Stig Params
+        stig_frame = make_section(right_frame, "Auto-Stig")
+        make_param_input(stig_frame, "Run AS every n sections", "stig_every_n")
+        make_param_input(stig_frame, "AS Max Attempts", "as_max_attempts")
+        make_param_input(stig_frame, "AS Convergence (m)", "as_convergence")
+        make_param_input(stig_frame, "AS Step (m)", "as_step")
 
         # --- Confirm Save Button ---
         ttk.Button(right_frame, text="Confirm", command=self.save_params).pack(pady=10)
