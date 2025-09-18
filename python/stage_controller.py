@@ -767,7 +767,7 @@ def cordConversion_normalized_to_real(jsons_geo, fov_real):
     """ 
 
     # I dont define a diff detector to be used for autofunctions.
-    global DWELLR, PIXELCR, UI_PARAMS
+    global FOVO, FOVR, DWELLR, PIXELCR, UI_PARAMS
     real_coordinates = {
         "Status": {
             "Command": "Continue"
@@ -811,10 +811,10 @@ def cordConversion_normalized_to_real(jsons_geo, fov_real):
 
 
         # Convert to real-world units (microns)
-        real_x = offset_x * fov_real
-        real_y = offset_y * fov_real
-        real_w = width_val * fov_real
-        real_h = height_val * fov_real
+        real_x = offset_x * FOVO
+        real_y = offset_y * FOVO
+        real_w = width_val * FOVR
+        real_h = height_val * FOVR
         real_rot = rotation_deg
 
         # Define the polygon
