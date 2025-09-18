@@ -201,7 +201,8 @@ def transform_point(matrix, point):
     Partial affine transform with homogenous coordinates.
     """
     npx = matrix[0,0]*point[0] + matrix[0,1]*point[1] + matrix[0,2]
-    npy = matrix[1,0]*point[1] + matrix[1,1]*point[1] + matrix[1,2]
+    # npy = matrix[1,0]*point[1] + matrix[1,1]*point[1] + matrix[1,2]
+    npy = matrix[1,0]*point[0] + matrix[1,1]*point[1] + matrix[1,2]
 
     return (npx, npy)
 
@@ -216,6 +217,10 @@ def remove_reflection(matrix):
         matrix[:, :2] *= -1
         return matrix, False
     return matrix, True
+
+
+def normalize_angle_deg(a: float) -> float:
+    return float(a) % 360.0
 
 
 def bounding_box_proportion_check(pwidth, pheight, nwidth, nheight, logger):
@@ -258,7 +263,9 @@ def bounding_box_calculation(M, img1, img2, prev_roi, logger):
     pheight = ptl[1] - pbr[1]
     pwidth = pbr[0] - ptl[0]
 
-    draw_image(img2, "translation shown", [(ntl, nbr), (ptl, pbr)], True)
+    poly_curr = rotated_poly_from_aabb_yup(img2, ntl, nbr, 0.0)
+    poly_prev = rotated_poly_from_aabb_yup(img2, ptl, pbr, 0.0)
+    draw_overlay(img2, "translation shown", [poly_curr, poly_prev], logger=logger)
 
     logger.log(f"Image shape (height, width): {s}")
     logger.log(f"Previous height and width: [{pheight}], [{pwidth}]", level="INFO")
@@ -314,15 +321,18 @@ def compute_features_and_descriptors(gray1, gray2, feature_detector, scale_facto
     end = time.time()
     logger.log(f"Feature Detection took {end - start} seconds.", level="INFO")
 
-    logger.log(f"Number of descriptors in template: {des1.size} and in overview: {des2.size}")
     if des1 is None or des2 is None:
-        if (des1 is None and des2 is None):
-            logger.log("No descriptors found either image.", level="BUG")
+        if des1 is None and des2 is None:
+            logger.log("No descriptors found in either image.", level="BUG")
         elif des1 is None:
-            logger.log("No descriptors found first image.", level="BUG")
+            logger.log("No descriptors found in first image.", level="BUG")
         else:
-            logger.log("No descriptors found second image.", level="BUG")
-        return None, None, False
+            logger.log("No descriptors found in second image.", level="BUG")
+        return None, None, None, None, norm_type  # signal failure
+
+    logger.log(f"Number of descriptors in template: {des1.shape if hasattr(des1,'shape') else '?'} "
+            f"and in overview: {des2.shape if hasattr(des2,'shape') else '?'}")
+
 
     for kp in kp1:
         kp1_full.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
@@ -353,6 +363,26 @@ def compute_features_and_descriptors(gray1, gray2, feature_detector, scale_facto
         des2 = des2[: 2 ** 18 - 10]
 
     return kp1_full, kp2_full, des1, des2, norm_type
+
+
+def estimate_rotation_deg_from_affine(M):
+    """
+    Extract rotation angle (degrees, CCW) from a 2x3 affine matrix.
+    Uses SVD to remove scale/shear for robustness.
+    """
+    A = M[:2, :2].astype(np.float64)  # [[a,b],[c,d]]
+    U, _, Vt = np.linalg.svd(A)
+    R = U @ Vt
+    # Det sanity: if reflection slipped in, flip last axis
+    if np.linalg.det(R) < 0:
+        U[:, -1] *= -1
+        R = U @ Vt
+    angle_rad = np.arctan2(R[1, 0], R[0, 0])
+    angle_deg = np.degrees(angle_rad)
+    # Normalize to [0, 360)
+    if angle_deg < 0:
+        angle_deg += 360.0
+    return angle_deg
 
 
 
@@ -407,7 +437,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     draw_keypoints(img2, f"{feature_detector}foroverview with {name}", kp2_full)
     draw_matches(img1, f"{feature_detector}formatches with {name}", kp1_full, img2, kp2_full, matches, section_number)
 
-    return ntl, nbr, good_match, translation, data
+    return ntl, nbr, good_match, translation, data, M
 
 # Data Management
 
@@ -426,38 +456,57 @@ def load_features(feature_file):
     return image_path, cropped_path, roi, jsons #, out_of_bounds
 
 # Image display functions for testing and verification
-
-def draw_image(img, name, cords = None, bounding_box_flag = False, section_number = 0):
+def draw_overlay(img, name, polys=None, section_number=0, logger=None):
     """
-    Helper to show images. Allows for specification of some rectangular box. Aspect ratio saved, based on 720 height
+    Draw one or more polygons onto an image. Each polygon is an array/list of (x, y_down) points.
+    Safe against None/empty inputs. Non-blocking display; auto-saves for names containing 'BB'/'MATCHES'.
     """
-    # TODO: Support other shapes.
-    s = np.shape(img)
-    h = 720
-    rimg = cv2.resize(img, (int(h * (s[1] / s[0])), h))
-    sp = np.shape(rimg)
-    if bounding_box_flag:
-        for i, cord in enumerate(cords):
-            tl, br = cord[0], cord[1]
-            ntl = (int(tl[0] * (sp[0] / s[0])), int(tl[1] * (sp[1] / s[1])))
-            nbr = (int(br[0] * (sp[0] / s[0])), int(br[1] * (sp[1] / s[1])))
+    try:
+        if img is None:
+            if logger: logger.log(f"draw_overlay('{name}') skipped: img=None", "WARN")
+            return
+        im = np.asarray(img)
+        if im.ndim == 2:
+            im = cv2.cvtColor(im, cv2.COLOR_GRAY2BGR)
+        elif im.ndim == 3 and im.shape[2] == 1:
+            im = cv2.cvtColor(im, cv2.COLOR_GRAY2BGR)
+        elif im.ndim != 3 or im.shape[2] not in (3, 4):
+            if logger: logger.log(f"draw_overlay('{name}') invalid image shape {im.shape}", "WARN")
+            return
 
-            colour = colours[i % 12]
-            cv2.rectangle(rimg, ntl, nbr, colour, 2) # blue
-            
-            cv2.circle(rimg, ntl, 5, colour, -1)
-            cv2.circle(rimg, nbr, 5, colour, -1)
+        H, W = im.shape[:2]
+        target_h = 720
+        scale = target_h / float(H) if H > 0 else 1.0
+        disp = cv2.resize(im, (max(1, int(W*scale)), max(1, int(H*scale)))) if H != target_h else im.copy()
 
-    cv2.imshow(name, rimg)
-    cv2.waitKey(0)
+        if polys:
+            for i, poly in enumerate(polys):
+                try:
+                    pts = np.array(poly, dtype=np.float32).reshape(-1, 2)
+                    pts_disp = np.stack([pts[:,0]*scale, pts[:,1]*scale], axis=1).astype(np.int32).reshape((-1,1,2))
+                    color = colours[i % len(colours)]
+                    cv2.polylines(disp, [pts_disp], isClosed=True, color=color, thickness=2)
+                except Exception as e:
+                    if logger: logger.log(f"draw_overlay polygon error: {e}", "WARN")
 
-    # To save images
-    if "BB" in name:
-        BB_img = f"C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\bbox_images\\bbox_{section_number}.tif"
-        cv2.imwrite(BB_img, rimg)
-    elif "MATCHES" in name:
-        MATCHES_img = f"C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\match_images\\match_{section_number}.tif"
-        cv2.imwrite(MATCHES_img, rimg)
+        try:
+            cv2.imshow(name, disp)
+            cv2.waitKey(0)  # non-blocking
+        except Exception as e:
+            if logger: logger.log(f"draw_overlay imshow error: {e}", "WARN")
+
+        try:
+            if "BB" in name:
+                out = f"C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\bbox_images\\bbox_{section_number}.tif"
+                cv2.imwrite(out, disp)
+            elif "MATCHES" in name:
+                out = f"C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\match_images\\match_{section_number}.tif"
+                cv2.imwrite(out, disp)
+        except Exception as e:
+            if logger: logger.log(f"draw_overlay save error: {e}", "WARN")
+
+    except Exception as e:
+        if logger: logger.log(f"draw_overlay fatal error '{name}': {e}", "ERROR")
 
     # To show axis
     # plt.imshow(rimg)
@@ -469,8 +518,11 @@ def draw_keypoints(img, name, kp):
     """
     Draw keypoints on an image. 
     """
-    out = cv2.drawKeypoints(img, kp, None, flags=cv2.DRAW_MATCHES_FLAGS_DRAW_RICH_KEYPOINTS)
-    draw_image(out, name)
+    try:
+        out = cv2.drawKeypoints(img, kp, None, flags=cv2.DRAW_MATCHES_FLAGS_DRAW_RICH_KEYPOINTS)
+    except Exception as e:
+        return
+    draw_overlay(out, name)
 
 
 def draw_matches(img1, name, kp1, img2, kp2, matches, section_number, max_matches=50):
@@ -485,7 +537,7 @@ def draw_matches(img1, name, kp1, img2, kp2, matches, section_number, max_matche
         display_matches = matches[:max_matches]
     matched_out = cv2.drawMatches(img1, kp1, img2, kp2, display_matches, None,
                                   flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS)
-    draw_image(matched_out, f"{name}_MATCHES_{section_number}", cords = None, bounding_box_flag = False, section_number = section_number)
+    draw_overlay(matched_out, f"{name}_MATCHES_{section_number}", section_number=section_number)
 
 
 # Coordinate conversion functions pixel <-> normalized -> real
@@ -493,40 +545,52 @@ def draw_matches(img1, name, kp1, img2, kp2, matches, section_number, max_matche
 
 def cordConversion_normalized_to_pixel(image, item):
     """
-    Converts normalized rectangle coordinates into pixels coordinates and formats them into complete strucutre.
-
-    FOV saved as global, takes only the shapes and nothing else. (only supports one shape for now)
-    """ 
-    # Only supports rectangles
+    Convert normalized Rectangle (with rotation) to:
+      - rot_corners: 4x2 array of rotated pixel corner coords (x_right, y_down)
+      - aabb_tlbr: ((tl_x, tl_y_up), (br_x, br_y_up)) axis-aligned bbox in your existing (x, y_up) convention
+    """
+    if image is None or not hasattr(image, 'shape'):
+        return None, None
     if 'Rectangle' not in item:
-        # If not a rectangle, ignore and continue
         return None, None
 
     rect = item['Rectangle']
-    offset_x = rect['Offset']['X']['Value']
-    offset_y = rect['Offset']['Y']['Value']
-    width_val = rect['Width']['Value']
-    height_val = rect['Height']['Value']
-    rotation_deg = rect['Rotation']['Value']
+    try:
+        offset_x   = float(rect['Offset']['X']['Value'])   # normalized
+        offset_y   = float(rect['Offset']['Y']['Value'])   # normalized (Y up)
+        width_n    = float(rect['Width']['Value'])         # normalized (fraction width)
+        height_n   = float(rect['Height']['Value'])        # normalized (fraction height)
+        rotation_d = float(rect['Rotation']['Value'])      # degrees CCW
+    except Exception:
+        return None, None
 
-    s = np.shape(image)
+    H, W = image.shape[:2]
 
-    offset_x = (offset_x + 0.5) * s[0]
-    offset_y = (offset_y + 0.5) * s[1]
-    width_val = width_val * s[0]
-    height_val = height_val * s[1]
-    half_w = width_val / 2.0
-    half_h = height_val / 2.0
+    # Normalized -> pixel center/size (screen coords, y down)
+    cx   = (offset_x + 0.5) * W
+    cy   = (0.5 - offset_y) * H
+    w_px = width_n  * W
+    h_px = height_n * H
+    hx, hy = 0.5 * w_px, 0.5 * h_px
 
-    # Determine top-left and bottom-right coordinates
-    top_left = (offset_x - half_w, offset_y - half_h)
-    bottom_right = (offset_x + half_w, offset_y + half_h)
-    top_left = (top_left[0], int(s[1] - top_left[1]))
-    bottom_right = (bottom_right[0], int(s[1] - bottom_right[1]))
-    
-    # draw_image(image, "BB converted from JSON", [(top_left, bottom_right)], True)
+    # Unrotated corners wrt center
+    corners = np.array([[-hx, -hy], [hx, -hy], [hx,  hy], [-hx,  hy]], dtype=np.float32)
 
-    return top_left, bottom_right
+    # Rotate by rotation_d about center
+    theta = np.deg2rad(rotation_d)
+    c, s = np.cos(theta), np.sin(theta)
+    R = np.array([[c, -s], [s,  c]], dtype=np.float32)
+    rot = (corners @ R.T) + np.array([cx, cy], dtype=np.float32)  # 4x2, screen (x, y_down)
+
+    # AABB in screen pixels
+    min_x = float(np.min(rot[:, 0])); max_x = float(np.max(rot[:, 0]))
+    min_y = float(np.min(rot[:, 1])); max_y = float(np.max(rot[:, 1]))
+
+    # Convert to your (x, y_up) bbox convention
+    aabb_tl = (min_x, H - min_y)
+    aabb_br = (max_x, H - max_y)
+
+    return rot, aabb_tl, aabb_br
 
 
 def cordConversion_normalized_to_real(jsons_geo):
@@ -640,36 +704,37 @@ def cordConversion_normalized_to_real(jsons_geo):
     return real_coordinates
 
 
-def cordConversion_pixel_to_normalized(image, tl, br):
+def cordConversion_pixel_to_normalized(image, tl, br, rotation_deg):
     # Only supports rectangles
     jsons = []
-    s = np.shape(image)
-    scaling_factors = (1/s[0], 1/s[1])
-    
-    tl = (tl[0], int(s[1] - tl[1]))
-    br = (br[0], int(s[1] - br[1]))
-    
-    center = np.mean([tl, br], axis=0)
-    center = (center[0] - s[0] / 2, center[1] - s[1] / 2)
-    center = (center[0] * scaling_factors[0], center[1] * scaling_factors[1])
+    H, W = image.shape[:2]
 
-    h = (br[1] - tl[1])
-    h = h * scaling_factors[0]
-    w = (br[0] - tl[0])
-    w = w * scaling_factors[1]
+    # Convert callers' (x, y_up) into screen (x, y_down):
+    tl_screen = (tl[0], H - tl[1])
+    br_screen = (br[0], H - br[1])
+
+    cx = 0.5 * (tl_screen[0] + br_screen[0])
+    cy = 0.5 * (tl_screen[1] + br_screen[1])
+
+    norm_x = (cx / W) - 0.5        # X right
+    norm_y = 0.5 - (cy / H)        # Y up
+    norm_w = (br_screen[0] - tl_screen[0]) / W
+    norm_h = (br_screen[1] - tl_screen[1]) / H
+
+    # normalize angle to [0, 360)
+    rot = rotation_deg % 360.0
 
     jsons.append({
-                "Rectangle": {
-                    "Offset": {
-                        "X": {"Value": center[0], "Unit": "um"},
-                        "Y": {"Value": center[1], "Unit": "um"}
-                    },
-                    "Width": {"Value": w, "Unit": "um"},
-                    "Height": {"Value": h, "Unit": "um"},
-                    "Rotation": {"Value": 0, "Unit": "deg"}
-                }
-            })
-    
+        "Rectangle": {
+            "Offset": {
+                "X": {"Value": norm_x, "Unit": "norm"},
+                "Y": {"Value": norm_y, "Unit": "norm"}
+            },
+            "Width":  {"Value": norm_w, "Unit": "norm"},
+            "Height": {"Value": norm_h, "Unit": "norm"},
+            "Rotation": {"Value": rot, "Unit": "deg"}
+        }
+    })
     return jsons
 
 # template (ROI) matching
@@ -681,7 +746,7 @@ def process_first_image(image_path, img_name, output_folder, section_number, log
 
     # TODO: Doesnt support no ROI selections
     if rois == []:
-        return tmp_json
+        return []
 
     tmp_json = []
     Normalize_Scale(tmp_json, rois, scaling_factors)
@@ -689,7 +754,7 @@ def process_first_image(image_path, img_name, output_folder, section_number, log
     # handles rectangle without rotation, only handles one. error chec that
     for item in tmp_json:
         # Check if the current dictionary has a 'Rectangle' key
-        top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
+        rot, top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
         if top_left is None:
             continue
 
@@ -697,9 +762,9 @@ def process_first_image(image_path, img_name, output_folder, section_number, log
         cropped_image = image[int(bottom_right[1]):int(top_left[1]), int(top_left[0]):int(bottom_right[0])]
 
         logger.log("Drawing Image with Matched Box.", level="INFO")
-        draw_image(image, f"BB_{section_number}", [(top_left, bottom_right)], True, section_number)
-
-        draw_image(cropped_image, "Cropped Image")
+        poly = rot if rot is not None else rotated_poly_from_aabb_yup(image, top_left, bottom_right, 0.0)
+        draw_overlay(image, f"BB_{section_number}", [poly], section_number=section_number, logger=logger)
+        draw_overlay(cropped_image, "Cropped Image", logger=logger)
 
         cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
         cv2.imwrite(cropped_path, cropped_image)
@@ -776,7 +841,7 @@ def get_metrics(name, true_top_left, true_bottom_right, curr_top_left, curr_bott
     return (correct_matches, incorrect_matches, matches_used)
 
 
-def test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings):
+def test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings, prev_rotation_deg=0.0):
     # testing function to test matching algorithm with choosen feature detector, descriptor, matching environment, scaling
     # Returns metrics too
     name, clahe_flag, blur_flag, flip_flag, scale_factor, detector = settings
@@ -790,11 +855,12 @@ def test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logg
         if blur_flag:
             template, image = apply_gaussian_blur(template), apply_gaussian_blur(image)
 
-    top_left, bottom_right, good_match, translation, data = stitch_images(template, image, name, prev_roi, scale_factor, detector, logger, 0)
+    top_left, bottom_right, good_match, translation, data, M = stitch_images(template, image, name, prev_roi, scale_factor, detector, logger, 0)
     matching_metrics = get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
 
     logger.log("CLAHE", level="INFO")
-    draw_image(image, f"Estimated BtstB for {name}", [(top_left, bottom_right)], True)
+    poly_est = rotated_poly_from_aabb_yup(image, top_left, bottom_right, prev_rotation_deg)
+    draw_overlay(image, f"Estimated BtstB for {name}", [poly_est], logger=logger)
 
     ctop_left = closest_valid_point(image, top_left)
     cbottom_right = closest_valid_point(image, bottom_right)
@@ -804,16 +870,20 @@ def test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logg
     if int(cbottom_right[1]) > int(ctop_left[1]) or int(ctop_left[0]) > int(cbottom_right[0]):
         return good_match, translation, matching_metrics
 
-    draw_image(cropped_image, f"Cropped Image for {name}")
+    draw_overlay(cropped_image, f"Cropped Image for {name}", logger=logger)
 
-    jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
+    delta_theta = estimate_rotation_deg_from_affine(M)
+    new_rotation_deg = normalize_angle_deg(prev_rotation_deg + delta_theta)
+    logger.log(f"[{name}] prev rot {prev_rotation_deg:.2f}°, Δ {delta_theta:.2f}°, new {new_rotation_deg:.2f}°")
+
+    jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right, new_rotation_deg)
 
     for item in jsons:
-        top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
+        rot, top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
 
     cv2.destroyAllWindows() 
 
-    return good_match, translation, matching_metrics
+    return good_match, translation, matching_metrics, new_rotation_deg
 
 
 
@@ -825,14 +895,17 @@ def template_matching(template, image, prev_roi, section_number, logger):
     # TODO: changing scale can cause some error
     # TODO: Fast breif computes features with some smaller boundry
     name = "FASTB OG"
-    top_left, bottom_right, good_match, translation, data = stitch_images(template, image, name, prev_roi, 1, "FAST_BRIEF", logger, section_number)
+    top_left, bottom_right, good_match, translation, data, M = stitch_images(template, image, name, prev_roi, 1, "FAST_BRIEF", logger, section_number)
     
     # Assume the FAST match is correct, in bounds. This is to create metrics
     truetop_left, truebottom_right = top_left, bottom_right
     get_metrics(name, truetop_left, truebottom_right, top_left, bottom_right, data, logger)
-    draw_image(image, f"True Bounding Box Based on {name}", [(truetop_left, truebottom_right)], True)
+    poly_true = rotated_poly_from_aabb_yup(image, truetop_left, truebottom_right, 0.0)
+    draw_overlay(image, f"True Bounding Box Based on {name}", [poly_true], logger=logger)
     cropped_image = image[int(truebottom_right[1]):int(truetop_left[1]), int(truetop_left[0]):int(truebottom_right[0])]
-    draw_image(cropped_image, f"True Cropped Image for {name}")
+    draw_overlay(cropped_image, f"True Cropped Image for {name}", logger=logger)
+
+    delta_theta = estimate_rotation_deg_from_affine(M)
 
     logger.log(f"Start FASTB", level="INFO")
     cv2.destroyAllWindows() 
@@ -892,7 +965,7 @@ def template_matching(template, image, prev_roi, section_number, logger):
     
     top_left, bottom_right = truetop_left, truebottom_right
     
-    return (int(top_left[0]), int(top_left[1])), (int(bottom_right[0]), int(bottom_right[1]))
+    return (int(top_left[0]), int(top_left[1])), (int(bottom_right[0]), int(bottom_right[1])), delta_theta
 
 
 def closest_valid_point(image, point):
@@ -996,7 +1069,7 @@ def ssim_test(template, full_image, top_left, bottom_right):
 
     test_region_no_feature = full_image[int(nbr[1]):int(ntl[1]), int(ntl[0]):int(nbr[0])]
 
-    draw_image(full_image, "SSIM TEST", [(top_left, bottom_right), (ntl, nbr)], True)
+    # draw_image(full_image, "SSIM TEST", [(top_left, bottom_right), (ntl, nbr)], True)
 
      
 
@@ -1082,6 +1155,45 @@ def validate_ssim_match(ssim_map, threshold=0.8, min_prominence=0.1):
         return False  # Incorrect match
 
 
+def rotated_poly_from_aabb_yup(image, tl_yup, br_yup, rotation_deg):
+    """
+    Convert (tl, br) in (x, y_up) coords + rotation (deg CCW) into a 4-point polygon
+    in screen coords (x right, y down).
+
+    Returns: np.ndarray shape (4,2) with points [tl, tr, br, bl] in screen coords.
+    """
+    H, W = image.shape[:2]
+    x1, y1_up = tl_yup
+    x2, y2_up = br_yup
+
+    # convert y_up -> y_down
+    y1 = H - y1_up
+    y2 = H - y2_up
+
+    # center and size in screen coords
+    cx = 0.5 * (x1 + x2)
+    cy = 0.5 * (y1 + y2)
+    w = x2 - x1
+    h = y2 - y1
+
+    # unrotated rectangle around center
+    corners = np.array([[-w/2, -h/2],
+                        [ w/2, -h/2],
+                        [ w/2,  h/2],
+                        [-w/2,  h/2]], dtype=np.float32)
+
+    # rotate
+    th = np.deg2rad(rotation_deg % 360.0)
+    c, s = np.cos(th), np.sin(th)
+    R = np.array([[c, -s],
+                  [s,  c]], dtype=np.float32)
+    rot = corners @ R.T
+
+    # shift to image center
+    rot += np.array([cx, cy], dtype=np.float32)
+    return rot
+
+
 def process_next_image(image_path, img_name, output_folder, section_number, logger):
     """Process subsequent images using SIFT stitching."""
     npz_files = sorted([f for f in os.listdir(output_folder) if f.startswith('metadata_') and f.endswith('.npz')])
@@ -1102,23 +1214,35 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
     full_path = os.path.join(output_folder, prev_metadata_file)
     prev_image_path, cropped_path, prev_roi, prev_jsons = load_features(full_path)
 
+    prev_rot_deg = 0.0
+    if isinstance(prev_jsons, np.ndarray) and len(prev_jsons) > 0 and 'Rectangle' in prev_jsons.item(0):
+        try:
+            prev_rot_deg = float(prev_jsons.item(0)['Rectangle']['Rotation']['Value'])
+        except Exception:
+            prev_rot_deg = 0.0
+
     old_cropped_image = cv2.imread(str(cropped_path))
     image = cv2.imread(str(image_path))
     
-    top_left, bottom_right = template_matching(old_cropped_image, image, prev_roi, section_number, logger)
+    top_left, bottom_right, delta_theta = template_matching(old_cropped_image, image, prev_roi, section_number, logger)
 
     if top_left is None or bottom_right is None:
         # error in stitching
         return []
 
     logger.log("Drawing Image with Matched Box.", level="INFO")
-    draw_image(image, f"BB_{section_number}", [(top_left, bottom_right)], True, section_number)
+    new_rot_deg = (prev_rot_deg + delta_theta) % 360.0
+    poly_next = rotated_poly_from_aabb_yup(image, top_left, bottom_right, new_rot_deg)
+    draw_overlay(image, f"BB_{section_number}", [poly_next], section_number=section_number, logger=logger)
+
 
     ctop_left = closest_valid_point(image, top_left)
     cbottom_right = closest_valid_point(image, bottom_right)
 
     # Splice number of rows by y value of points. Splice number of columns by x value of points.
     cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
+
+    logger.log(f"Prev rotation: {prev_rot_deg:.2f} deg, Δ: {delta_theta:.2f} deg, New: {new_rot_deg:.2f} deg")
 
     # compare_imgs(old_cropped_image, cropped_image)
     # ssim_hm = ssim_test(old_cropped_image, image, top_left, bottom_right)
@@ -1139,14 +1263,14 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
     # draw_image(cropped_image, "Cropped Image")
 
     logger.log("Drawing Image with Matched Box Double Check after conversions.", level="INFO")
-    jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right)
+    jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right, new_rot_deg)
 
     cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
     cv2.imwrite(cropped_path, cropped_image)
     save_features(image_path, cropped_path, (top_left, bottom_right), jsons, os.path.join(output_folder, f"metadata_{img_name}"))
 
     for item in jsons:
-        top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
+        rot, top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
 
     return jsons
 
@@ -1226,7 +1350,7 @@ def handle_QA(image, section_number, logger):
     logger.log(f"Performing QA or progressive imaging on image.")
 
     # Placeholder for QA check
-    draw_image(image, f"QA_{section_number}")
+    draw_overlay(image, f"QA_{section_number}", logger=logger)
     is_image_good = True
 
     return is_image_good
