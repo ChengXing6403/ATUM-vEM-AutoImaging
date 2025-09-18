@@ -105,7 +105,7 @@ def generate_run_as_json():
                     ]
                 },
                 "Apply": True,
-                "AutofocusSettings": {
+                "AutoStigSettings": {
                     "MaxAttempts": MAX_ATTEMPTS_STIG,
                     "Convergence": {"Unit": "m", "Value": RANGE_STIG},
                     "Step": {"Unit": "m", "Value": STEP_SIZE_STIG},
