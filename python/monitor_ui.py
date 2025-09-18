@@ -79,6 +79,13 @@ class PersistentMonitorUI:
             "af_max_attempts": 3,
             "af_half_range": 1e-5,
             "af_step": 3e-6
+            "feature_detector": "FAST_BRIEF",  # ["FAST_BRIEF","FAST_BRISK","SIFT"]
+            "use_clahe": False,
+            "clahe_clip": 2.0,
+            "clahe_grid_x": 8,
+            "clahe_grid_y": 8,
+            "use_blur": False,
+            "blur_kernel": 5
         }
         if not os.path.exists(params_path):
             return defaults
@@ -102,6 +109,9 @@ class PersistentMonitorUI:
                     self.params[key] = int(val)
             # Update BooleanVar separately
             self.params["use_pyramids"] = self.use_pyramids_var.get()
+            self.params["use_clahe"] = self.use_clahe_var.get()
+            self.params["use_blur"] = self.use_blur_var.get()
+            self.params["feature_detector"] = self.feature_detector_var.get()
 
             with open(params_path, "w") as f:
                 json.dump(self.params, f, indent=4)
@@ -185,6 +195,51 @@ class PersistentMonitorUI:
         make_param_input(misc_frame, "Buffer % Width/Height", "buffer_width_percentage")
         self.use_pyramids_var.set(self.params.get("use_pyramids", False))
         ttk.Checkbutton(misc_frame, text="Use Pyramids", variable=self.use_pyramids_var).pack(anchor="w")
+
+        # --- Feature & Preprocessing ---
+        features_frame = make_section(right_frame, "Feature & Preprocessing")
+
+        # Feature detector dropdown
+        row_fd = ttk.Frame(features_frame); row_fd.pack(fill="x", pady=2)
+        ttk.Label(row_fd, text="Feature Detector").pack(side=tk.LEFT)
+        self.feature_detector_var = tk.StringVar(value=self.params.get("feature_detector", "FAST_BRIEF"))
+        fd_opts = ["FAST_BRIEF", "FAST_BRISK", "SIFT"]
+        ttk.OptionMenu(row_fd, self.feature_detector_var, self.feature_detector_var.get(), *fd_opts).pack(side=tk.RIGHT, fill="x", expand=True)
+
+        # CLAHE toggle
+        self.use_clahe_var = tk.BooleanVar(value=bool(self.params.get("use_clahe", False)))
+        ttk.Checkbutton(features_frame, text="Use CLAHE", variable=self.use_clahe_var).pack(anchor="w")
+
+        # CLAHE params
+        row_cc = ttk.Frame(features_frame); row_cc.pack(fill="x", pady=2)
+        ttk.Label(row_cc, text="CLAHE clip").pack(side=tk.LEFT)
+        entry_cc = ttk.Entry(row_cc)
+        entry_cc.insert(0, str(self.params.get("clahe_clip", 2.0)))
+        entry_cc.pack(side=tk.RIGHT, expand=True, fill="x")
+        self.entries["clahe_clip"] = entry_cc
+
+        row_cg = ttk.Frame(features_frame); row_cg.pack(fill="x", pady=2)
+        ttk.Label(row_cg, text="CLAHE grid (x,y)").pack(side=tk.LEFT)
+        sub = ttk.Frame(row_cg); sub.pack(side=tk.RIGHT)
+        entry_cx = ttk.Entry(sub, width=6)
+        entry_cx.insert(0, str(self.params.get("clahe_grid_x", 8)))
+        entry_cx.pack(side=tk.LEFT)
+        ttk.Label(sub, text=" x ").pack(side=tk.LEFT)
+        entry_cy = ttk.Entry(sub, width=6)
+        entry_cy.insert(0, str(self.params.get("clahe_grid_y", 8)))
+        entry_cy.pack(side=tk.LEFT)
+        self.entries["clahe_grid_x"] = entry_cx
+        self.entries["clahe_grid_y"] = entry_cy
+
+        self.use_blur_var = tk.BooleanVar(value=bool(self.params.get("use_blur", False)))
+        ttk.Checkbutton(features_frame, text="Use Gaussian Blur", variable=self.use_blur_var).pack(anchor="w")
+
+        row_bk = ttk.Frame(features_frame); row_bk.pack(fill="x", pady=2)
+        ttk.Label(row_bk, text="Blur kernel (odd)").pack(side=tk.LEFT)
+        entry_bk = ttk.Entry(row_bk, width=8)
+        entry_bk.insert(0, str(self.params.get("blur_kernel", 5)))
+        entry_bk.pack(side=tk.RIGHT)
+        self.entries["blur_kernel"] = entry_bk
 
         # SIFT Params
         sift_frame = make_section(right_frame, "SIFT Parameters")
