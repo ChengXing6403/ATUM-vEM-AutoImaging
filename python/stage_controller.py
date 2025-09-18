@@ -759,7 +759,7 @@ def cordConversion_normalized_to_pixel(image, item):
     return rot, aabb_tl, aabb_br
 
 
-def cordConversion_normalized_to_real(jsons_geo):
+def cordConversion_normalized_to_real(jsons_geo, fov_real = FOVO):
     """
     Converts normalized rectangle coordinates into real-world units and formats them into complete strucutre.
 
@@ -811,10 +811,10 @@ def cordConversion_normalized_to_real(jsons_geo):
 
 
         # Convert to real-world units (microns)
-        real_x = offset_x * FOVR
-        real_y = offset_y * FOVR
-        real_w = width_val * FOVR
-        real_h = height_val * FOVR
+        real_x = offset_x * fov_real
+        real_y = offset_y * fov_real
+        real_w = width_val * fov_real
+        real_h = height_val * fov_real
         real_rot = rotation_deg
 
         # Define the polygon
@@ -1511,13 +1511,13 @@ def main():
             # print("Processing first image...")
             if dir_size(output_folder) == 0:
                 jsons_geo = process_first_image(os.path.join(overview_folder, overview_images_list[0]), overview_images_list[0], output_folder, section_number, logger)
-                fjson = cordConversion_normalized_to_real(jsons_geo)
+                fjson = cordConversion_normalized_to_real(jsons_geo, FOVO)
                 # print(json.dumps(fjson, indent=4))
             else:
                 # TODO: make sure this actually points to the correct image
                 overview_images_list = overview_images_list[1:]  # Skip the first file
                 jsons_geo = process_next_image(os.path.join(overview_folder, overview_images_list[-1]), overview_images_list[-1], output_folder, section_number, logger)
-                fjson = cordConversion_normalized_to_real(jsons_geo)
+                fjson = cordConversion_normalized_to_real(jsons_geo, FOVO)
                 # print(json.dumps(fjson, indent=4))
             print(json.dumps(fjson, indent=4))
 
@@ -1535,14 +1535,14 @@ def main():
                     os.path.join(overview_folder, overview_images_list[0]),
                     overview_images_list[0], output_folder, section_number, logger
                 )
-                fjson = cordConversion_normalized_to_real(jsons_geo)
+                fjson = cordConversion_normalized_to_real(jsons_geo, FOVO)
             else:
                 _ = overview_images_list[1:]
                 jsons_geo = process_next_image(
                     os.path.join(overview_folder, overview_images_list[-1]),
                     overview_images_list[-1], output_folder, section_number, logger
                 )
-                fjson = cordConversion_normalized_to_real(jsons_geo)
+                fjson = cordConversion_normalized_to_real(jsons_geo, FOVO)
 
             print(json.dumps(fjson, indent=4))
 
@@ -1580,7 +1580,7 @@ def main():
                 prev_metadata_file = npz_files[-1]
                 full_path = os.path.join(output_folder, prev_metadata_file)
                 _, _, _, prev_jsons = load_features(full_path)
-                response = cordConversion_normalized_to_real(prev_jsons)
+                response = cordConversion_normalized_to_real(prev_jsons, FOVO)
 
             print(json.dumps(response, indent=4))  # Returning JSON output
         else:
