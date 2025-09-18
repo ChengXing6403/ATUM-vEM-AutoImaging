@@ -287,19 +287,28 @@ class PersistentMonitorUI:
         self.render_image()
 
     def render_image(self):
-        img_path = self.get_image_path()
-        if not img_path:
-            self.image_label.config(image='', text="Image not found")
-            return
-        try:
-            img = cv2.imread(img_path)
-            img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-            img = cv2.resize(img, (700, 700))
-            img = ImageTk.PhotoImage(Image.fromarray(img))
-            self.image_label.configure(image=img, text='')
-            self.image_label.image = img
-        except Exception as e:
-            self.image_label.config(image='', text=f"Error: {e}")
+    img_path = self.get_image_path()
+    if not img_path:
+        self.image_label.config(image='', text="Image not found")
+        return
+    try:
+        img = cv2.imread(img_path)
+        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+
+        # --- Keep aspect ratio ---
+        max_size = 700
+        h, w = img.shape[:2]
+        scale = min(max_size / w, max_size / h)  # scale to fit within box
+        new_w, new_h = int(w * scale), int(h * scale)
+        img = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+        # --- Convert to Tkinter ---
+        img = ImageTk.PhotoImage(Image.fromarray(img))
+        self.image_label.configure(image=img, text='')
+        self.image_label.image = img
+    except Exception as e:
+        self.image_label.config(image='', text=f"Error: {e}")
+
 
 # --- Launch ---
 if __name__ == "__main__":
