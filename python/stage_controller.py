@@ -202,7 +202,7 @@ def transform_point(matrix, point):
     """
     npx = matrix[0,0]*point[0] + matrix[0,1]*point[1] + matrix[0,2]
     # npy = matrix[1,0]*point[1] + matrix[1,1]*point[1] + matrix[1,2]
-    npy = matrix[1,0]*point[1] + matrix[1,1]*point[1] + matrix[1,2]
+    npy = matrix[1,0]*point[0] + matrix[1,1]*point[1] + matrix[1,2]
 
     return (npx, npy)
 
@@ -237,47 +237,53 @@ def bounding_box_proportion_check(pwidth, pheight, nwidth, nheight, logger):
 
 
 def bounding_box_calculation(M, img1, img2, prev_roi, logger):
-    good_match = True
+    # img1: template (cropped), img2: overview
+    h1, w1 = img1.shape[:2]
+    H2, W2  = img2.shape[:2]
 
-    # Transform top left and bottom right coordinates relative to cv2 coordinate system
-    h, w = img1.shape[:2]
+    # 4 template corners in screen coords (x right, y down)
+    corners = np.array([[0, 0],
+                        [w1, 0],
+                        [w1, h1],
+                        [0,  h1]], dtype=np.float32)  # 4x2
 
-    # Transform top-left
-    ntl = transform_point(M, (0, h))
+    # apply 2x3 affine
+    ones = np.ones((4,1), dtype=np.float32)
+    pts1 = np.hstack([corners, ones])                  # 4x3
+    rot  = (pts1 @ M.T).astype(np.float32)             # 4x2 in screen coords
 
-    # Transform bottom-right
-    nbr = transform_point(M, (w, 0))
+    # AABB in screen coords
+    min_x, min_y = float(rot[:,0].min()), float(rot[:,1].min())
+    max_x, max_y = float(rot[:,0].max()), float(rot[:,1].max())
 
-    # TODO: figure out what causes this to happen.
-    if nbr[1] > ntl[1]:
-        ntl, nbr = (ntl[0], nbr[1]), (nbr[0], ntl[1])
-    
-    if ntl[0] > nbr[0]:
-        ntl, nbr = (nbr[0], ntl[1]), (ntl[0], nbr[1])
+    # convert AABB to (x, y_up)
+    ntl = (min_x, H2 - min_y)
+    nbr = (max_x, H2 - max_y)
 
+    # sizes (y_up)
+    nwidth  = nbr[0] - ntl[0]
     nheight = ntl[1] - nbr[1]
-    nwidth = nbr[0] - ntl[0]
 
-    s = img2.shape
-    ptl, pbr = prev_roi
+    ptl, pbr = prev_roi  # (x, y_up)
+    pwidth  = pbr[0] - ptl[0]
     pheight = ptl[1] - pbr[1]
-    pwidth = pbr[0] - ptl[0]
 
-    poly_curr = rotated_poly_from_aabb_yup(img2, ntl, nbr, 0.0)
-    poly_prev = rotated_poly_from_aabb_yup(img2, ptl, pbr, 0.0)
-    draw_overlay(img2, "translation shown", [poly_curr, poly_prev], logger=logger)
+    # visualize: current poly (rot) is already screen coords; prev ROI needs conversion
+    try:
+        poly_curr = rot  # 4x2 screen
+        poly_prev = rotated_poly_from_aabb_yup(img2, ptl, pbr, 0.0)  # returns screen coords
+        draw_overlay(img2, "translation shown", [poly_curr, poly_prev], logger=logger)
+    except Exception as e:
+        if logger: logger.log(f"bbox viz error: {e}", "WARN")
 
-    logger.log(f"Image shape (height, width): {s}")
-    logger.log(f"Previous height and width: [{pheight}], [{pwidth}]", level="INFO")
-    logger.log(f"Current height and width: [{nheight}], [{nwidth}]", level="INFO")
-    logger.log(f"Prev vs curr top left: [{ptl}], [{ntl}]", level="INFO")
-    logger.log(f"Prev vs curr bottom right: [{pbr}], [{nbr}]", level="INFO")
-    
-    # TODO: negative numbers possible, need to calc this translation casebycase
     translation = (ptl[0] - ntl[0], ptl[1] - ntl[1])
-    logger.log(f"Translation between bounding boxes: [{translation}]", level="INFO")
+    good_match  = bounding_box_proportion_check(pwidth, pheight, nwidth, nheight, logger)
 
-    good_match = bounding_box_proportion_check(pwidth, pheight, nwidth, nheight, logger)
+    logger.log(f"Previous height and width: [{pheight}], [{pwidth}]", "INFO")
+    logger.log(f"Current  height and width: [{nheight}], [{nwidth}]", "INFO")
+    logger.log(f"Prev vs curr top left: [{ptl}], [{ntl}]", "INFO")
+    logger.log(f"Prev vs curr bottom right: [{pbr}], [{nbr}]", "INFO")
+    logger.log(f"Translation between bounding boxes: [{translation}]", "INFO")
 
     return ntl, nbr, good_match, translation
 
@@ -874,7 +880,7 @@ def test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logg
 
     delta_theta = estimate_rotation_deg_from_affine(M)
     new_rotation_deg = normalize_angle_deg(prev_rotation_deg + delta_theta)
-    logger.log(f"[{name}] prev rot {prev_rotation_deg:.2f}°, Δ {delta_theta:.2f}°, new {new_rotation_deg:.2f}°")
+    logger.log(f"[{name}] prev rot {prev_rotation_deg:.2f}, diff {delta_theta:.2f}, new {new_rotation_deg:.2f}°")
 
     jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right, new_rotation_deg)
 
@@ -1242,7 +1248,7 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
     # Splice number of rows by y value of points. Splice number of columns by x value of points.
     cropped_image = image[int(cbottom_right[1]):int(ctop_left[1]), int(ctop_left[0]):int(cbottom_right[0])]
 
-    logger.log(f"Prev rotation: {prev_rot_deg:.2f} deg, Δ: {delta_theta:.2f} deg, New: {new_rot_deg:.2f} deg")
+    logger.log(f"Prev rotation: {prev_rot_deg:.2f} deg, diff: {delta_theta:.2f} deg, New: {new_rot_deg:.2f} deg")
 
     # compare_imgs(old_cropped_image, cropped_image)
     # ssim_hm = ssim_test(old_cropped_image, image, top_left, bottom_right)
