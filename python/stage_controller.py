@@ -767,7 +767,7 @@ def cordConversion_normalized_to_real(jsons_geo, fov_real):
     """ 
 
     # I dont define a diff detector to be used for autofunctions.
-    global FOVO, DWELLR, PIXELCR, UI_PARAMS
+    global DWELLR, PIXELCR, UI_PARAMS
     real_coordinates = {
         "Status": {
             "Command": "Continue"
@@ -1488,7 +1488,7 @@ def main():
             logger.log("No image ID provided.")
 
         section_number = (dir_size(output_folder) // 2) + 1
-
+        logger.log(f"FOVO={FOVO} um, FOVR={FOVR} um, PIXELCO={PIXELCO}, PIXELCR={PIXELCR}, DWELLO={DWELLO}, DWELLR={DWELLR}")
         if previous_state == "runningAutoFocus":
             # Second iteration: Analyze overview image and request ROI imaging
 
