@@ -759,7 +759,7 @@ def cordConversion_normalized_to_pixel(image, item):
     return rot, aabb_tl, aabb_br
 
 
-def cordConversion_normalized_to_real(jsons_geo, fov_real = FOVO):
+def cordConversion_normalized_to_real(jsons_geo, fov_real):
     """
     Converts normalized rectangle coordinates into real-world units and formats them into complete strucutre.
 
@@ -767,7 +767,7 @@ def cordConversion_normalized_to_real(jsons_geo, fov_real = FOVO):
     """ 
 
     # I dont define a diff detector to be used for autofunctions.
-    global FOVR, DWELLR, PIXELCR, UI_PARAMS
+    global FOVO, DWELLR, PIXELCR, UI_PARAMS
     real_coordinates = {
         "Status": {
             "Command": "Continue"
