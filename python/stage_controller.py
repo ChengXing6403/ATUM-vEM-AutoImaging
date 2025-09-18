@@ -202,7 +202,7 @@ def transform_point(matrix, point):
     """
     npx = matrix[0,0]*point[0] + matrix[0,1]*point[1] + matrix[0,2]
     # npy = matrix[1,0]*point[1] + matrix[1,1]*point[1] + matrix[1,2]
-    npy = matrix[1,0]*point[0] + matrix[1,1]*point[1] + matrix[1,2]
+    npy = matrix[1,0]*point[1] + matrix[1,1]*point[1] + matrix[1,2]
 
     return (npx, npy)
 
