@@ -392,6 +392,27 @@ def bounding_box_proportion_check(pwidth, pheight, nwidth, nheight, logger):
     return good_match
 
 
+def make_flann(detector, des_dtype):
+    """
+    Returns a configured cv2.FlannBasedMatcher for either SIFT (float32, KDTree)
+    or binary descriptors (uint8, LSH).
+    """
+    if detector == "SIFT" or (des_dtype == np.float32):
+        # KD-Tree for float descriptors
+        index_params  = dict(algorithm=1, trees=5)  # FLANN_INDEX_KDTREE=1
+        search_params = dict(checks=64)             # increase for higher recall
+        return cv2.FlannBasedMatcher(index_params, search_params)
+    else:
+        # LSH for binary descriptors (FAST_BRIEF, FAST_BRISK, ORB, BRISK)
+        # ORB/BRISK/BRIEF produce uint8 descriptors; keep that dtype
+        index_params  = dict(algorithm=6,           # FLANN_INDEX_LSH=6
+                             table_number=12,       # 6–30
+                             key_size=20,           # 10–20
+                             multi_probe_level=2)   # 0–2
+        search_params = dict(checks=64)
+        return cv2.FlannBasedMatcher(index_params, search_params)
+
+
 def bounding_box_calculation(M, img1, img2, prev_roi, logger):
     # img1: template (cropped), img2: overview
     h1, w1 = img1.shape[:2]
@@ -573,20 +594,70 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     logger.log("Using BF matcher")
     # Find matches between descriptors
     start = time.time()
-    bf = cv2.BFMatcher(norm_type, crossCheck=True)
-    matches = bf.match(des1, des2)
-    matches = sorted(matches, key=lambda x: x.distance)
+    RATIO = 0.75
+    MAX_MATCHES_FOR_MODEL = 2000  # tune (e.g., 500–5000)
+
+    # Ensure correct dtypes for FLANN
+    # SIFT must be float32; binary keep as uint8
+    if feature_detector == "SIFT":
+        des1_f = des1.astype(np.float32, copy=False)
+        des2_f = des2.astype(np.float32, copy=False)
+    else:
+        des1_f = des1  # uint8
+        des2_f = des2  # uint8
+
+    flann = make_flann(feature_detector, des1_f.dtype)
+
+    # KNN (k=2) for Lowe ratio
+    raw_knn = flann.knnMatch(des1_f, des2_f, k=2)
+
+    good = []
+    for pair in raw_knn:
+        # Some entries can be incomplete if not enough neighbors
+        if len(pair) < 2:
+            continue
+        m, n = pair
+        if m.distance < RATIO * n.distance:
+            good.append(m)
+
+    # Sort and cap before model fitting (RANSAC)
+    good.sort(key=lambda m: m.distance)
+    matches = good[:MAX_MATCHES_FOR_MODEL]
+
+    logger.log(f"FLANN kept {len(matches)} matches (after ratio & cap)", level="INFO")
+
+    if len(matches) < 3:
+        logger.log("Not enough matches for affine.", level="WARN")
+        return None, None, False, (0,0), data, None
+
+    src_pts = np.float32([kp1_full[m.queryIdx].pt for m in matches]).reshape(-1,1,2)
+    dst_pts = np.float32([kp2_full[m.trainIdx].pt for m in matches]).reshape(-1,1,2)
+
+    M, inliers = cv2.estimateAffinePartial2D(
+        src_pts, dst_pts,
+        method=cv2.RANSAC,
+        ransacReprojThreshold=3.0,
+        maxIters=5000,
+        confidence=0.995,
+        refineIters=50
+    )
 
     data["Matches"] = matches
-
-    # Extract locations of matched keypoints & Compute the affine transformation matrix (translation only)
-    src_pts = np.float32([kp1_full[m.queryIdx].pt for m in matches]).reshape(-1, 1, 2)
-    dst_pts = np.float32([kp2_full[m.trainIdx].pt for m in matches]).reshape(-1, 1, 2)
-    M, inliers = cv2.estimateAffinePartial2D(src_pts, dst_pts) #RANSAC is default method
-
     data["Source Points for Matches"] = src_pts
     data["Destination Points for Matches"] = dst_pts
     data["Inliers"] = inliers
+
+
+    # data["Matches"] = matches
+
+    # # Extract locations of matched keypoints & Compute the affine transformation matrix (translation only)
+    # src_pts = np.float32([kp1_full[m.queryIdx].pt for m in matches]).reshape(-1, 1, 2)
+    # dst_pts = np.float32([kp2_full[m.trainIdx].pt for m in matches]).reshape(-1, 1, 2)
+    # M, inliers = cv2.estimateAffinePartial2D(src_pts, dst_pts) #RANSAC is default method
+
+    # data["Source Points for Matches"] = src_pts
+    # data["Destination Points for Matches"] = dst_pts
+    # data["Inliers"] = inliers
 
     # M, good_match = remove_reflection(M)
     end = time.time()
@@ -602,6 +673,8 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     draw_keypoints(img1, f"{feature_detector}fortemplate with {name}", kp1_full)
     draw_keypoints(img2, f"{feature_detector}foroverview with {name}", kp2_full)
     draw_matches(img1, f"{feature_detector}formatches with {name}", kp1_full, img2, kp2_full, matches, section_number)
+    draw_matches(img1, f"{feature_detector}for matches with {name} (INLIERS)", kp1_full, img2, kp2_full, matches, section_number, inlier_mask=inliers)
+
 
     return ntl, nbr, good_match, translation, data, M
 
