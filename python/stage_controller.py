@@ -672,8 +672,8 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
 
     draw_keypoints(img1, f"{feature_detector}fortemplate with {name}", kp1_full)
     draw_keypoints(img2, f"{feature_detector}foroverview with {name}", kp2_full)
-    draw_matches(img1, f"{feature_detector}formatches with {name}", kp1_full, img2, kp2_full, matches, section_number)
-    draw_matches(img1, f"{feature_detector}for matches with {name} (INLIERS)", kp1_full, img2, kp2_full, matches, section_number, inlier_mask=inliers)
+    draw_matches(img1, f"{feature_detector}formatches with {name}", kp1_full, img2, kp2_full, matches, section_number, 51)
+    draw_matches(img1, f"{feature_detector}for matches with {name} (INLIERS)", kp1_full, img2, kp2_full, inliers, section_number, 51)
 
 
     return ntl, nbr, good_match, translation, data, M
@@ -771,9 +771,9 @@ def draw_matches(img1, name, kp1, img2, kp2, matches, section_number, max_matche
     """
     # If you want to visualize all matches, remove the slicing [:max_matches].
     if max_matches == 50:
-        display_matches = matches
-    else: 
         display_matches = matches[:max_matches]
+    else: 
+        display_matches = matches
     matched_out = cv2.drawMatches(img1, kp1, img2, kp2, display_matches, None,
                                   flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS)
     draw_overlay(matched_out, f"{name}_MATCHES_{section_number}", section_number=section_number)
