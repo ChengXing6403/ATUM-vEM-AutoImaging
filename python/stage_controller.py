@@ -591,7 +591,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     data["Template Key Points"] = kp1_full
     data["Overview Key Points"] = kp2_full
 
-    logger.log("Using BF matcher")
+    logger.log("Using FLANN matcher")
     # Find matches between descriptors
     start = time.time()
     RATIO = 0.75
@@ -672,9 +672,8 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
 
     draw_keypoints(img1, f"{feature_detector}fortemplate with {name}", kp1_full)
     draw_keypoints(img2, f"{feature_detector}foroverview with {name}", kp2_full)
-    draw_matches(img1, f"{feature_detector}formatches with {name}", kp1_full, img2, kp2_full, matches, section_number, 51)
-    draw_matches(img1, f"{feature_detector}for matches with {name} (INLIERS)", kp1_full, img2, kp2_full, inliers, section_number, 51)
-
+    draw_matches(img1, f"{feature_detector}formatches with {name}", kp1_full, img2, kp2_full, matches, section_number, max_matches=None, logger=logger)
+    draw_matches(img1, f"{feature_detector}formatches with {name} (INLIERS)", kp1_full, img2, kp2_full, matches, section_number, max_matches=None, inlier_mask=inliers, logger=logger)
 
     return ntl, nbr, good_match, translation, data, M
 
@@ -764,19 +763,38 @@ def draw_keypoints(img, name, kp):
     draw_overlay(out, name)
 
 
-def draw_matches(img1, name, kp1, img2, kp2, matches, section_number, max_matches=50):
+def draw_matches(img1, name, kp1, img2, kp2, matches, section_number, max_matches=50, inlier_mask=None, logger=None):
     """
     Draw lines between matching keypoints in two images.
-    max_matches to limit displayed matches for clarity.
+    - matches: list[cv2.DMatch]
+    - inlier_mask: Nx1 or (N,) mask of {0,1}/bool from estimateAffinePartial2D
     """
-    # If you want to visualize all matches, remove the slicing [:max_matches].
-    if max_matches == 50:
-        display_matches = matches[:max_matches]
-    else: 
-        display_matches = matches
-    matched_out = cv2.drawMatches(img1, kp1, img2, kp2, display_matches, None,
-                                  flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS)
-    draw_overlay(matched_out, f"{name}_MATCHES_{section_number}", section_number=section_number)
+    if not matches:
+        if logger: logger.log(f"draw_matches('{name}') no matches.", "WARN")
+        return
+
+    # Apply inlier mask if provided
+    if inlier_mask is not None:
+        mask = np.asarray(inlier_mask).ravel().astype(bool)
+        if mask.shape[0] != len(matches):
+            if logger:
+                logger.log(
+                    f"draw_matches('{name}') mask len {mask.shape[0]} != matches {len(matches)}; ignoring mask.",
+                    "WARN"
+                )
+        else:
+            matches = [m for m, keep in zip(matches, mask) if keep]
+
+    # Cap for display
+    if max_matches is not None:
+        matches = matches[:max_matches]
+
+    if not matches:
+        if logger: logger.log(f"draw_matches('{name}') nothing to draw after filtering.", "WARN")
+        return
+
+    vis = cv2.drawMatches(img1, kp1, img2, kp2, matches, None, flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS)
+    draw_overlay(vis, f"{name}_MATCHES_{section_number}", section_number=section_number, logger=logger)
 
 
 # Coordinate conversion functions pixel <-> normalized -> real
