@@ -904,8 +904,8 @@ def cordConversion_normalized_to_real(jsons_geo, fov_real):
         # Convert to real-world units (microns)
         real_x = offset_x * FOVO
         real_y = offset_y * FOVO
-        real_w = width_val * FOVR
-        real_h = height_val * FOVR
+        real_w = width_val * FOVO
+        real_h = height_val * FOVO
         real_rot = rotation_deg
 
         # Define the polygon
