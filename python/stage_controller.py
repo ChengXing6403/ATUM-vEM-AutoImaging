@@ -85,7 +85,7 @@ def generate_run_as_json():
         "Status": {
             "Command": "Continue"
         },
-        "AutoFocus": {
+        "AutoStig": {
             "StackName": "As",
             "Settings": {
                 "Shape": {
@@ -610,6 +610,26 @@ def get_metrics(name, true_top_left, true_bottom_right, curr_top_left, curr_bott
 
     return (correct_matches, incorrect_matches, matches_used)
 
+
+def to_flat_match_list(matches):
+    """
+    Make sure matches is a flat Python list[cv2.DMatch].
+    Handles tuple returns and nested lists (e.g., from knn-like APIs).
+    """
+    if matches is None:
+        return []
+    # tuple -> list
+    if isinstance(matches, tuple):
+        matches = list(matches)
+    # If it's a list of lists (knn style), flatten once
+    if matches and isinstance(matches[0], (list, tuple)):
+        flat = []
+        for row in matches:
+            flat.extend(row)
+        return flat
+    return list(matches)
+
+
 # template matching function
 
 def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, logger, section_number, SIFT_params = None):
@@ -681,6 +701,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
         all_bf_matches = bf.match(des1_bf, des2_bf)
 
         # Sort and cap
+        all_bf_matches = to_flat_match_list(all_bf_matches)
         all_bf_matches.sort(key=lambda m: m.distance)
         matches = all_bf_matches[:MAX_MATCHES_FOR_MODEL]
         backend = "BF"
