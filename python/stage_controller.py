@@ -19,6 +19,7 @@ from skimage.metrics import structural_similarity
 from RoiIdentEllPoly import displayAcquisition_ROI, Normalize_Scale
 import scipy.ndimage as ndimage
 import itertools
+import random
 
 G_CLIENT_ID = Rh.GenerateNewClientId()
 metaData = []
@@ -392,6 +393,45 @@ def bounding_box_proportion_check(pwidth, pheight, nwidth, nheight, logger):
     return good_match
 
 
+def make_bf(norm_type):
+    # norm_type: cv2.NORM_L2 (SIFT) or cv2.NORM_HAMMING (binary)
+    return cv2.BFMatcher(norm_type, crossCheck=False)
+
+def knn_ratio_filter(matcher, des1, des2, ratio=0.75, k=2):
+    raw_knn = matcher.knnMatch(des1, des2, k=k)
+    good = []
+    for pair in raw_knn:
+        if len(pair) < 2:
+            continue
+        m, n = pair
+        if m.distance < ratio * n.distance:
+            good.append(m)
+    return good
+
+
+def limit_descriptors(des, kps, max_count, rng=None):
+    """
+    If len(des) > max_count, randomly subsample *with* consistent kp slicing.
+    Returns (des_used, kps_used, idx_map) where idx_map maps local indices -> original.
+    This is for BF matcher which has max 2**18 input
+    """
+    N = len(des)
+    if N <= max_count:
+        idx = np.arange(N)
+    else:
+        if rng is None:
+            rng = np.random.default_rng()
+        idx = rng.choice(N, size=max_count, replace=False)
+    idx_sorted = np.sort(idx)
+    des_used = des[idx_sorted]
+    if kps is None:
+        kps_used = None
+    else:
+        # slice keypoints consistently
+        kps_used = [kps[i] for i in idx_sorted]
+    return des_used, kps_used, idx_sorted
+
+
 def make_flann(detector, des_dtype):
     """
     Returns a configured cv2.FlannBasedMatcher for either SIFT (float32, KDTree)
@@ -591,14 +631,16 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     data["Template Key Points"] = kp1_full
     data["Overview Key Points"] = kp2_full
 
-    logger.log("Using FLANN matcher")
-    # Find matches between descriptors
+    logger.log("Using FLANN (fallback to BF if < 3 matches)", level="INFO")
     start = time.time()
-    RATIO = 0.75
-    MAX_MATCHES_FOR_MODEL = 2000  # tune (e.g., 500–5000)
 
-    # Ensure correct dtypes for FLANN
-    # SIFT must be float32; binary keep as uint8
+    RATIO = 0.75
+    MAX_MATCHES_FOR_MODEL = 2000
+    MIN_MATCHES_FOR_MODEL = 3 
+    BF_MAX_DESCRIPTORS = 2**18
+    BF_SAMPLE_SEED = None
+
+    # Ensure FLANN dtypes
     if feature_detector == "SIFT":
         des1_f = des1.astype(np.float32, copy=False)
         des2_f = des2.astype(np.float32, copy=False)
@@ -606,32 +648,53 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
         des1_f = des1  # uint8
         des2_f = des2  # uint8
 
+    # --- Try FLANN first ---
     flann = make_flann(feature_detector, des1_f.dtype)
+    good_flann = knn_ratio_filter(flann, des1_f, des2_f, ratio=RATIO, k=2)
+    good_flann.sort(key=lambda m: m.distance)
+    matches = good_flann[:MAX_MATCHES_FOR_MODEL]
+    backend = "FLANN"
 
-    # KNN (k=2) for Lowe ratio
-    raw_knn = flann.knnMatch(des1_f, des2_f, k=2)
-
-    good = []
-    for pair in raw_knn:
-        # Some entries can be incomplete if not enough neighbors
-        if len(pair) < 2:
-            continue
-        m, n = pair
-        if m.distance < RATIO * n.distance:
-            good.append(m)
-
-    # Sort and cap before model fitting (RANSAC)
-    good.sort(key=lambda m: m.distance)
-    matches = good[:MAX_MATCHES_FOR_MODEL]
+    # By default, use the full kp arrays with FLANN
+    kp1_used = kp1_full
+    kp2_used = kp2_full
 
     logger.log(f"FLANN kept {len(matches)} matches (after ratio & cap)", level="INFO")
+
+    # --- Fallback to BF if too few matches ---
+    if len(matches) < MIN_MATCHES_FOR_MODEL:
+        logger.log("FLANN produced < 3 matches — falling back to BF with descriptor subsampling if needed", level="WARN")
+
+        # Prepare BF and subsample descriptors if they exceed threshold
+        rng = np.random.default_rng(BF_SAMPLE_SEED)
+
+        # IMPORTANT: when we slice descriptors, we also slice keypoints to keep indices aligned
+        des1_bf, kp1_bf, idx1_map = limit_descriptors(des1_f, kp1_full, BF_MAX_DESCRIPTORS, rng=rng)
+        des2_bf, kp2_bf, idx2_map = limit_descriptors(des2_f, kp2_full, BF_MAX_DESCRIPTORS, rng=rng)
+
+        # Pick the correct norm for BF
+        bf = make_bf(norm_type)
+        good_bf = knn_ratio_filter(bf, des1_bf, des2_bf, ratio=RATIO, k=2)
+        good_bf.sort(key=lambda m: m.distance)
+        matches = good_bf[:MAX_MATCHES_FOR_MODEL]
+        backend = "BF"
+
+        # Use the *sliced* kp sets for downstream ops & visualization
+        kp1_used = kp1_bf
+        kp2_used = kp2_bf
+
+        logger.log(f"BF kept {len(matches)} matches (after ratio & cap)", level="INFO")
+
+    end = time.time()
+    logger.log(f"[{feature_detector}] backend={backend}, matching+model-prep took {end - start:.3f}s", level="INFO")
 
     if len(matches) < 3:
         logger.log("Not enough matches for affine.", level="WARN")
         return None, None, False, (0,0), data, None
 
-    src_pts = np.float32([kp1_full[m.queryIdx].pt for m in matches]).reshape(-1,1,2)
-    dst_pts = np.float32([kp2_full[m.trainIdx].pt for m in matches]).reshape(-1,1,2)
+    # Build points *consistent with kp1_used/kp2_used* (may be full or sliced arrays)
+    src_pts = np.float32([kp1_used[m.queryIdx].pt for m in matches]).reshape(-1,1,2)
+    dst_pts = np.float32([kp2_used[m.trainIdx].pt for m in matches]).reshape(-1,1,2)
 
     M, inliers = cv2.estimateAffinePartial2D(
         src_pts, dst_pts,
@@ -647,33 +710,38 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     data["Destination Points for Matches"] = dst_pts
     data["Inliers"] = inliers
 
-
-    # data["Matches"] = matches
-
-    # # Extract locations of matched keypoints & Compute the affine transformation matrix (translation only)
-    # src_pts = np.float32([kp1_full[m.queryIdx].pt for m in matches]).reshape(-1, 1, 2)
-    # dst_pts = np.float32([kp2_full[m.trainIdx].pt for m in matches]).reshape(-1, 1, 2)
-    # M, inliers = cv2.estimateAffinePartial2D(src_pts, dst_pts) #RANSAC is default method
-
-    # data["Source Points for Matches"] = src_pts
-    # data["Destination Points for Matches"] = dst_pts
-    # data["Inliers"] = inliers
-
-    # M, good_match = remove_reflection(M)
-    end = time.time()
-
     logger.log(f"[{feature_detector}] Estimated affine matrix:\n{M}", level="INFO")
-    logger.log(f"Matching and estimating Homography took {end - start} seconds.", level="INFO")
     logger.log(f"Features [{len(kp1_full)}][{len(kp2_full)}]", level="INFO")
-    logger.log(f"Matches [{len(matches)}]", level="INFO")
+    logger.log(f"Matches [{len(matches)}] via {backend}", level="INFO")
+    logger.log(f"Matching and estimating Homography took {end - start} seconds.", level="INFO")
 
     ntl, nbr, good_match, translation = bounding_box_calculation(M, img1, img2, prev_roi, logger)
     logger.log(f"Is it a good match [{good_match}]", level="INFO")
 
-    draw_keypoints(img1, f"{feature_detector}fortemplate with {name}", kp1_full)
-    draw_keypoints(img2, f"{feature_detector}foroverview with {name}", kp2_full)
-    draw_matches(img1, f"{feature_detector}formatches with {name}", kp1_full, img2, kp2_full, matches, section_number, max_matches=None, logger=logger)
-    draw_matches(img1, f"{feature_detector}formatches with {name} (INLIERS)", kp1_full, img2, kp2_full, matches, section_number, max_matches=None, inlier_mask=inliers, logger=logger)
+    # --- Visualization: keypoints and matches ---
+    # All detected keypoints (before any filtering)
+    draw_keypoints(img1, f"{feature_detector}_ALL_KP_TEMPLATE_{name}", kp1_full)
+    draw_keypoints(img2, f"{feature_detector}_ALL_KP_OVERVIEW_{name}", kp2_full)
+
+    # All raw matches (after ratio test, before model fit)
+    draw_matches(
+        img1, f"{feature_detector}_ALL_MATCHES_{name}",
+        kp1_full, img2, kp2_full,
+        matches, section_number,
+        max_matches=None,
+        logger=logger
+    )
+
+    # Matches actually *used* for affine estimation (inliers only)
+    if inliers is not None:
+        draw_matches(
+            img1, f"{feature_detector}_USED_MATCHES_INLIERS_{name}",
+            kp1_full, img2, kp2_full,
+            matches, section_number,
+            max_matches=None,
+            inlier_mask=inliers,
+            logger=logger
+    )
 
     return ntl, nbr, good_match, translation, data, M
 
