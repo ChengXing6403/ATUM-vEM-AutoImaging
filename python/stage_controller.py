@@ -663,27 +663,38 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
 
     # --- Fallback to BF if too few matches ---
     if len(matches) < MIN_MATCHES_FOR_MODEL:
-        logger.log("FLANN produced < 3 matches — falling back to BF with descriptor subsampling if needed", level="WARN")
+        logger.log("FLANN produced < 3 matches falling back to BF (no ratio filter)", level="WARN")
 
-        # Prepare BF and subsample descriptors if they exceed threshold
         rng = np.random.default_rng(BF_SAMPLE_SEED)
 
-        # IMPORTANT: when we slice descriptors, we also slice keypoints to keep indices aligned
+        # Subsample descriptors (and corresponding keypoints) if they exceed threshold
         des1_bf, kp1_bf, idx1_map = limit_descriptors(des1_f, kp1_full, BF_MAX_DESCRIPTORS, rng=rng)
         des2_bf, kp2_bf, idx2_map = limit_descriptors(des2_f, kp2_full, BF_MAX_DESCRIPTORS, rng=rng)
 
-        # Pick the correct norm for BF
-        bf = make_bf(norm_type)
-        good_bf = knn_ratio_filter(bf, des1_bf, des2_bf, ratio=RATIO, k=2)
-        good_bf.sort(key=lambda m: m.distance)
-        matches = good_bf[:MAX_MATCHES_FOR_MODEL]
+        logger.log(f"Features [{len(kp1_bf)}][{len(kp2_bf)}]", level="INFO")
+        # Build BF matcher (no ratio test). crossCheck = BF_CROSS_CHECK (optional)
+        bf = cv2.BFMatcher(norm_type, crossCheck=False)
+
+        # NO FILTER: take all pairings via best match (one per query descriptor)
+        # If crossCheck=False, bf.match gives best train for each query
+        # If crossCheck=True, it keeps only mutual bests (a mild filter)
+        all_bf_matches = bf.match(des1_bf, des2_bf)
+
+        # Sort and cap
+        all_bf_matches.sort(key=lambda m: m.distance)
+        matches = all_bf_matches[:MAX_MATCHES_FOR_MODEL]
         backend = "BF"
 
-        # Use the *sliced* kp sets for downstream ops & visualization
+        # Use the sliced kp sets for consistent indices with the subsampled descriptors
         kp1_used = kp1_bf
         kp2_used = kp2_bf
 
-        logger.log(f"BF kept {len(matches)} matches (after ratio & cap)", level="INFO")
+        logger.log(f"BF (no ratio) kept {len(matches)} matches (after cap)", level="INFO")
+    else:
+        # FLANN path kept enough matches; use full kp arrays
+        kp1_used = kp1_full
+        kp2_used = kp2_full
+
 
     end = time.time()
     logger.log(f"[{feature_detector}] backend={backend}, matching+model-prep took {end - start:.3f}s", level="INFO")
