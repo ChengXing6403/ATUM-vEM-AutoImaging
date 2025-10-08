@@ -166,6 +166,8 @@ def load_params_from_ui_format(params_path):
         "use_blur": False,
         "blur_kernel": 5,
         "af_off_area": False,
+        "pyramid_levels": 3,
+        "pyramid_margin_frac": 0.15,
         "af_max_attempts": 3,
         "af_half_range": 1e-5,
         "af_step": 3e-6,
@@ -357,12 +359,68 @@ def crop_rotated_from_yup(image, tl_yup, br_yup, rotation_deg, logger=None):
     return warped
 
 
+def crop_expanded_template_from_prev(prev_full_img, base_tl, base_br, prev_rotation_deg, scale_k, logger=None):
+    """
+    From the previous FULL image, take the base ROI (base_tl, base_br) and expand it
+    by 'scale_k' around center, then rotation-rectify and return the crop.
+    """
+    tl_k, br_k = scale_aabb_yup_around_center(base_tl, base_br, scale_k)
+    tl_k, br_k = clamp_aabb_yup_to_image(prev_full_img, tl_k, br_k)
+    tmpl_k = crop_rotated_from_yup(prev_full_img, tl_k, br_k, prev_rotation_deg, logger=logger)
+    if tmpl_k is None and logger:
+        logger.log(f"crop_expanded_template failed for scale {scale_k}", "WARN")
+    return tmpl_k, tl_k, br_k
+
+
+def clamp_aabb_yup_to_image(image, tl, br):
+    H, W = image.shape[:2]
+    x1, y1 = tl
+    x2, y2 = br
+    x1 = max(0, min(W - 1, x1)); x2 = max(0, min(W - 1, x2))
+    y1 = max(0, min(H - 1, y1)); y2 = max(0, min(H - 1, y2))
+    # Ensure tl is top-left (y_up >=) and br is bottom-right (y_up <=)
+    tlc = (min(x1, x2), max(y1, y2))
+    brc = (max(x1, x2), min(y1, y2))
+    return tlc, brc
+
+def scale_aabb_yup_around_center(tl, br, scale):
+    """
+    Expand/shrink an axis-aligned (x, y_up) AABB by 'scale' about its center.
+    scale=3 -> triple width & height; 1 -> same size.
+    """
+    cx = 0.5*(tl[0] + br[0]); cy = 0.5*(tl[1] + br[1])  # (x, y_up)
+    w  = (br[0] - tl[0]);      h  = (tl[1] - br[1])
+    nw = max(1e-6, w*scale);   nh = max(1e-6, h*scale)
+    ntl = (cx - nw*0.5, cy + nh*0.5)
+    nbr = (cx + nw*0.5, cy - nh*0.5)
+    return ntl, nbr
+
+
+def enforce_min_size_yup(tl, br, min_px=1.0):
+    """
+    Ensure width/height are positive to avoid zero/negative crops after clamping.
+    Returns adjusted (tl, br) in (x, y_up).
+    """
+    x1, y1 = tl; x2, y2 = br
+    if (x2 - x1) < min_px:
+        cx = 0.5*(x1+x2)
+        x1, x2 = cx - min_px*0.5, cx + min_px*0.5
+    if (y1 - y2) < min_px:
+        cy = 0.5*(y1+y2)
+        y1, y2 = cy + min_px*0.5, cy - min_px*0.5
+    return (x1, y1), (x2, y2)
+
+def clamp_and_harden(image, tl, br, min_px=1.0):
+    tl, br = clamp_aabb_yup_to_image(image, tl, br)
+    tl, br = enforce_min_size_yup(tl, br, min_px=min_px)
+    return tl, br
+
+
 def transform_point(matrix, point):
     """
     Partial affine transform with homogenous coordinates.
     """
     npx = matrix[0,0]*point[0] + matrix[0,1]*point[1] + matrix[0,2]
-    # npy = matrix[1,0]*point[1] + matrix[1,1]*point[1] + matrix[1,2]
     npy = matrix[1,0]*point[0] + matrix[1,1]*point[1] + matrix[1,2]
 
     return (npx, npy)
@@ -655,7 +713,6 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     start = time.time()
 
     RATIO = 0.75
-    MAX_MATCHES_FOR_MODEL = 2000
     MIN_MATCHES_FOR_MODEL = 3 
     BF_MAX_DESCRIPTORS = 2**18
     BF_SAMPLE_SEED = None
@@ -672,7 +729,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     flann = make_flann(feature_detector, des1_f.dtype)
     good_flann = knn_ratio_filter(flann, des1_f, des2_f, ratio=RATIO, k=2)
     good_flann.sort(key=lambda m: m.distance)
-    matches = good_flann[:MAX_MATCHES_FOR_MODEL]
+    matches = good_flann
     backend = "FLANN"
 
     # By default, use the full kp arrays with FLANN
@@ -703,7 +760,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
         # Sort and cap
         all_bf_matches = to_flat_match_list(all_bf_matches)
         all_bf_matches.sort(key=lambda m: m.distance)
-        matches = all_bf_matches[:MAX_MATCHES_FOR_MODEL]
+        matches = all_bf_matches
         backend = "BF"
 
         # Use the sliced kp sets for consistent indices with the subsampled descriptors
@@ -1193,6 +1250,72 @@ def test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logg
     return good_match, translation, matching_metrics, new_rotation_deg
 
 
+def progressive_template_matching(prev_full_img, base_template_img, curr_full_img, base_prev_roi, prev_rotation_deg, section_number, logger):
+    """
+    Pyramid levels k = n..2..1. For k>1 we build a k× expanded template from PREV full image.
+    We clamp each stage's matched box to the CURRENT image bounds.
+    We also collect all stage boxes for QA visualization.
+    """
+    n_levels = int(UI_PARAMS.get("pyramid_levels", 3))
+    n_levels = max(1, n_levels)
+
+    stage_boxes = []  # list of dicts: {"k": k, "tl": (..), "br": (..)}
+    last_ntl, last_nbr = None, None
+    last_M = None
+    last_good = False
+
+    base_tl, base_br = base_prev_roi
+
+    for k in range(n_levels, 0, -1):
+        if k == 1:
+            tmpl = base_template_img
+            dbg_name = f"PYRAMID_k1_BASE"
+        else:
+            tmpl, tl_k, br_k = crop_expanded_template_from_prev(prev_full_img, base_tl, base_br, prev_rotation_deg, k, logger=logger)
+            if tmpl is None:
+                if logger: logger.log(f"Skipping level k={k}: could not crop expanded template.", "WARN")
+                continue
+            dbg_name = f"PYRAMID_k{k}"
+
+        # Match against FULL current image
+        top_left, bottom_right, good_match, translation, data, M = stitch_images(
+            tmpl, curr_full_img, base_prev_roi, dbg_name, 1.0, FEATURE_DETECTOR, logger, section_number,
+            SIFT_params=SIFT_PARAMS if FEATURE_DETECTOR == "SIFT" else None
+        )
+
+        if top_left is None or bottom_right is None:
+            if logger: logger.log(f"Pyramid k={k}: match failed.", "WARN")
+            continue
+
+        # Clamp & harden to current image
+        top_left, bottom_right = clamp_and_harden(curr_full_img, top_left, bottom_right, min_px=1.0)
+
+        # Keep stage result + visualize (optional)
+        stage_boxes.append({"k": k, "tl": top_left, "br": bottom_right})
+        try:
+            # For stage previews while iterating, use prev_rotation_deg as a placeholder
+            poly_k = rotated_poly_from_aabb_yup(curr_full_img, top_left, bottom_right, prev_rotation_deg)
+            draw_overlay(curr_full_img, f"PYR_STAGE_BB_k{k}", [poly_k], section_number=section_number, logger=logger)
+        except Exception as e:
+            if logger: logger.log(f"PYR visualize k={k} error: {e}", "WARN")
+
+        # Track latest good
+        last_ntl, last_nbr, last_M, last_good = top_left, bottom_right, M, True
+
+    if not last_good:
+        # Fall back to standard template matching
+        tl, br, dtheta = template_matching(base_template_img, curr_full_img, base_prev_roi, section_number, logger)
+        return tl, br, dtheta, stage_boxes  # stage_boxes likely empty
+
+    # Rotation from the final affine
+    delta_theta = 0.0
+    try:
+        delta_theta = estimate_rotation_deg_from_affine(last_M)
+    except Exception:
+        pass
+
+    return (int(last_ntl[0]), int(last_ntl[1])), (int(last_nbr[0]), int(last_nbr[1])), delta_theta, stage_boxes
+
 
 def template_matching(template, image, prev_roi, section_number, logger):
     """
@@ -1273,8 +1396,11 @@ def template_matching(template, image, prev_roi, section_number, logger):
         # good_match, translation, matching_metrics = test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logger, settings)
     
     top_left, bottom_right = truetop_left, truebottom_right
-    
+    # Ensure within image bounds before returning (safe default for all callers)
+    top_left, bottom_right = clamp_and_harden(image, top_left, bottom_right, min_px=1.0)
+
     return (int(top_left[0]), int(top_left[1])), (int(bottom_right[0]), int(bottom_right[1])), delta_theta
+
 
 
 def closest_valid_point(image, point):
@@ -1463,25 +1589,48 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
         except Exception:
             prev_rot_deg = 0.0
 
-    old_cropped_image = cv2.imread(str(cropped_path))
-    image = cv2.imread(str(image_path))
-    
-    top_left, bottom_right, delta_theta = template_matching(old_cropped_image, image, prev_roi, section_number, logger)
+    prev_full_img = cv2.imread(str(prev_image_path))
+    old_cropped_image = cv2.imread(str(cropped_path))  # 1x prev ROI
+    image = cv2.imread(str(image_path))                # current full image
+
+    stage_boxes = []
+    if bool(UI_PARAMS.get("use_pyramids", False)) and int(UI_PARAMS.get("pyramid_levels", 3)) >= 2:
+        top_left, bottom_right, delta_theta, stage_boxes = progressive_template_matching(prev_full_img,old_cropped_image,image,prev_roi,prev_rot_deg,section_number,logger)
+    else:
+        top_left, bottom_right, delta_theta = template_matching(old_cropped_image, image, prev_roi, section_number, logger)
+
 
     if top_left is None or bottom_right is None:
         # error in stitching
         return []
 
+    top_left, bottom_right = clamp_and_harden(image, top_left, bottom_right, min_px=1.0)
+
     logger.log("Drawing Image with Matched Box.", level="INFO")
     new_rot_deg = (prev_rot_deg + delta_theta) % 360.0
-    poly_next   = rotated_poly_from_aabb_yup(image, top_left, bottom_right, new_rot_deg)
-    draw_overlay(image, f"BB_{section_number}", [poly_next], section_number=section_number, logger=logger)
 
+    # --- Build QA overlay: all pyramid stage boxes + final ROI box on the SAME image ---
+    qa_polys = []
+
+    # Stage boxes (draw with the final angle for visual consistency)
+    for sb in stage_boxes:
+        k_tl, k_br = sb["tl"], sb["br"]
+        k_tl, k_br = clamp_and_harden(image, k_tl, k_br, min_px=1.0)
+        qa_polys.append(rotated_poly_from_aabb_yup(image, k_tl, k_br, new_rot_deg))
+
+    # Final ROI box last (so it’s visible on top)
+    final_poly = rotated_poly_from_aabb_yup(image, top_left, bottom_right, new_rot_deg)
+    qa_polys.append(final_poly)
+
+    draw_overlay(image, f"PYR_QA_{section_number}", qa_polys, section_number=section_number, logger=logger)
+
+    # --- Now safe to crop with rotation (uses REPLICATE border) ---
     cropped_image = crop_rotated_from_yup(image, top_left, bottom_right, new_rot_deg, logger=logger)
     draw_overlay(cropped_image, f"Cropped Image for {img_name}", logger=logger)
 
-    ctop_left = closest_valid_point(image, top_left)
-    cbottom_right = closest_valid_point(image, bottom_right)
+    # clamping done, closest valid point is redundant
+    # ctop_left = closest_valid_point(image, top_left)
+    # cbottom_right = closest_valid_point(image, bottom_right)
 
     # Splice number of rows by y value of points. Splice number of columns by x value of points.
     logger.log(f"Prev rotation: {prev_rot_deg:.2f} deg, diff: {delta_theta:.2f} deg, New: {new_rot_deg:.2f} deg")
