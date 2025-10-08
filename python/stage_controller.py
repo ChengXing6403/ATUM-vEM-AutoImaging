@@ -1275,7 +1275,7 @@ def progressive_template_matching(prev_full_img, base_template_img, curr_full_im
 
         # Match against FULL current image
         top_left, bottom_right, good_match, translation, data, M = stitch_images(
-            tmpl, curr_full_img, base_prev_roi, dbg_name, 1.0, FEATURE_DETECTOR, logger, section_number,
+            tmpl, curr_full_img, dbg_name, base_prev_roi, 1.0, FEATURE_DETECTOR, logger, section_number,
             SIFT_params=SIFT_PARAMS if FEATURE_DETECTOR == "SIFT" else None
         )
 
