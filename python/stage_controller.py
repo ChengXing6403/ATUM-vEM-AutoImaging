@@ -747,7 +747,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     start = time.time()
 
     RATIO = float(UI_PARAMS.get("matcher_ratio", 0.75))
-    MIN_MATCHES_FOR_MODEL = 3 
+    MIN_MATCHES_FOR_MODEL = 5
     BF_MAX_DESCRIPTORS = 2**18
     BF_SAMPLE_SEED = None
 
@@ -845,6 +845,9 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     # All detected keypoints (before any filtering)
     draw_keypoints(img1, f"{feature_detector}_ALL_KP_TEMPLATE_{name}", kp1_full)
     draw_keypoints(img2, f"{feature_detector}_ALL_KP_OVERVIEW_{name}", kp2_full)
+
+    draw_keypoints(gray1, f"{feature_detector}_ALL_KP_TEMPLATE_{name}_GRAY", kp1_full)
+    draw_keypoints(gray2, f"{feature_detector}_ALL_KP_OVERVIEW_{name}_GRAY", kp2_full)
 
     # All raw matches (after ratio test, before model fit)
     draw_matches(
