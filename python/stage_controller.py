@@ -406,6 +406,44 @@ def enforce_min_size_yup(tl, br, min_px=1.0):
         y1, y2 = cy + min_px*0.5, cy - min_px*0.5
     return (x1, y1), (x2, y2)
 
+
+def expand_aabb_yup(tl, br, frac, image=None):
+    """
+    Expand an AABB by 'frac' of its width/height on each side.
+    If image is given, clamp & harden to image bounds.
+    """
+    frac = max(0.0, float(frac))
+    scale = 1.0 + 2.0 * frac
+    ntl, nbr = scale_aabb_yup_around_center(tl, br, scale)
+    if image is not None:
+        ntl, nbr = clamp_and_harden(image, ntl, nbr, min_px=1.0)
+    return ntl, nbr
+
+
+def rebase_roi_to_subimage(roi_full, sub_tl_full, sub_br_full):
+    """
+    Convert a full-image ROI ((x1,y1_up),(x2,y2_up)) into sub-image coords
+    defined by the crop (sub_tl_full, sub_br_full) in (x, y_up).
+    """
+    (ftl, fbr) = roi_full
+    x0, y0_up = sub_tl_full
+    _, y1_up = sub_br_full  # bottom y_up of the sub-image
+    stl = (ftl[0] - x0, ftl[1] - y1_up)
+    sbr = (fbr[0] - x0, fbr[1] - y1_up)
+    return stl, sbr
+
+
+def offset_roi_from_sub_to_full(tl_sub, br_sub, sub_tl_full, sub_br_full):
+    """
+    Map a sub-image ROI back to full-image coords.
+    """
+    x0, _       = sub_tl_full
+    _, y1_up    = sub_br_full
+    tl_full = (tl_sub[0] + x0, tl_sub[1] + y1_up)
+    br_full = (br_sub[0] + x0, br_sub[1] + y1_up)
+    return tl_full, br_full
+
+
 def clamp_and_harden(image, tl, br, min_px=1.0):
     tl, br = clamp_aabb_yup_to_image(image, tl, br)
     tl, br = enforce_min_size_yup(tl, br, min_px=min_px)
@@ -1246,69 +1284,107 @@ def test_matcher(template, image, prev_roi, truetop_left, truebottom_right, logg
     return good_match, translation, matching_metrics, new_rotation_deg
 
 
-def progressive_template_matching(prev_full_img, base_template_img, curr_full_img, base_prev_roi, prev_rotation_deg, section_number, logger):
+def progressive_template_matching(prev_full_img, base_template_img, curr_full_img,
+                                  base_prev_roi, prev_rotation_deg, section_number, logger):
     """
-    Pyramid levels k = n..2..1. For k>1 we build a k× expanded template from PREV full image.
-    We clamp each stage's matched box to the CURRENT image bounds.
-    We also collect all stage boxes for QA visualization.
+    Pyramid search: k = n..2..1
+      - k = n: match expanded template against FULL current image
+      - k < n: match smaller template against the CROPPED region found at k+1 (with margin)
+    All stage results are converted/stored in FULL-image coords.
     """
     n_levels = int(UI_PARAMS.get("pyramid_levels", 3))
     n_levels = max(1, n_levels)
+    margin_frac = float(UI_PARAMS.get("pyramid_margin_frac", 0.15))
 
-    stage_boxes = []  # list of dicts: {"k": k, "tl": (..), "br": (..)}
-    last_ntl, last_nbr = None, None
+    H, W = curr_full_img.shape[:2]
+    full_tl = (0.0, float(H))  # (x, y_up)
+    full_br = (float(W), 0.0)
+
+    stage_boxes = []    # [{"k":k, "tl":(x,y_up), "br":(x,y_up)}] in FULL coords
+    last_ntl = last_nbr = None
     last_M = None
     last_good = False
+
+    # Start with the full image as the search region.
+    search_tl_full, search_br_full = full_tl, full_br
+
+    # Always use the previous FINAL ROI as the reference for the FIRST (largest) stage.
+    prev_roi_for_stage_full = base_prev_roi
 
     base_tl, base_br = base_prev_roi
 
     for k in range(n_levels, 0, -1):
+        # Build the template for this level
         if k == 1:
             tmpl = base_template_img
             dbg_name = f"PYRAMID_k1_BASE"
         else:
-            tmpl, tl_k, br_k = crop_expanded_template_from_prev(prev_full_img, base_tl, base_br, prev_rotation_deg, k, logger=logger)
+            tmpl, tl_k, br_k = crop_expanded_template_from_prev(prev_full_img, base_tl, base_br,
+                                                                prev_rotation_deg, k, logger=logger)
             if tmpl is None:
                 if logger: logger.log(f"Skipping level k={k}: could not crop expanded template.", "WARN")
                 continue
             dbg_name = f"PYRAMID_k{k}"
 
-        # Match against FULL current image
-        top_left, bottom_right, good_match, translation, data, M = stitch_images(
-            tmpl, curr_full_img, dbg_name, base_prev_roi, 1.0, FEATURE_DETECTOR, logger, section_number,
+        # Make the current search image: crop curr_full_img to search_tl_full/search_br_full
+        search_img = crop_rotated_from_yup(curr_full_img, search_tl_full, search_br_full, 0.0, logger=logger)
+        if search_img is None:
+            if logger: logger.log(f"k={k}: search crop failed; using full image fallback.", "WARN")
+            search_img = curr_full_img
+            search_tl_full, search_br_full = full_tl, full_br
+
+        # prev_roi must match the coordinate system of 'search_img'
+        if (search_tl_full, search_br_full) == (full_tl, full_br):
+            prev_roi_for_stage_sub = prev_roi_for_stage_full
+        else:
+            prev_roi_for_stage_sub = rebase_roi_to_subimage(prev_roi_for_stage_full,
+                                                            search_tl_full, search_br_full)
+
+        # ---- MATCH (fixing earlier arg order bug) ----
+        top_left_sub, bottom_right_sub, good_match, translation, data, M = stitch_images(
+            tmpl, search_img, dbg_name, prev_roi_for_stage_sub, 1.0, FEATURE_DETECTOR, logger, section_number,
             SIFT_params=SIFT_PARAMS if FEATURE_DETECTOR == "SIFT" else None
         )
 
-        if top_left is None or bottom_right is None:
+        if top_left_sub is None or bottom_right_sub is None:
             if logger: logger.log(f"Pyramid k={k}: match failed.", "WARN")
             continue
 
-        # Clamp & harden to current image
-        top_left, bottom_right = clamp_and_harden(curr_full_img, top_left, bottom_right, min_px=1.0)
+        # Map sub-image result back to FULL-image coords, then clamp.
+        ntl_full, nbr_full = offset_roi_from_sub_to_full(
+            top_left_sub, bottom_right_sub,
+            search_tl_full, search_br_full
+        )
+        ntl_full, nbr_full = clamp_and_harden(curr_full_img, ntl_full, nbr_full, min_px=1.0)
 
-        # Keep stage result + visualize (optional)
-        stage_boxes.append({"k": k, "tl": top_left, "br": bottom_right})
+        # Save + visualize this stage in FULL coords (use prev_rotation_deg as a placeholder)
+        stage_boxes.append({"k": k, "tl": ntl_full, "br": nbr_full})
         try:
-            # For stage previews while iterating, use prev_rotation_deg as a placeholder
-            poly_k = rotated_poly_from_aabb_yup(curr_full_img, top_left, bottom_right, prev_rotation_deg)
+            poly_k = rotated_poly_from_aabb_yup(curr_full_img, ntl_full, nbr_full, prev_rotation_deg)
             draw_overlay(curr_full_img, f"PYR_STAGE_BB_k{k}", [poly_k], section_number=section_number, logger=logger)
         except Exception as e:
             if logger: logger.log(f"PYR visualize k={k} error: {e}", "WARN")
 
-        # Track latest good
-        last_ntl, last_nbr, last_M, last_good = top_left, bottom_right, M, True
+        # Update trackers
+        last_ntl, last_nbr, last_M, last_good = ntl_full, nbr_full, M, True
+
+        # Prepare next stage search area:
+        #   crop current image to the matched region (optionally expanded by margin)
+        search_tl_full, search_br_full = expand_aabb_yup(last_ntl, last_nbr, margin_frac, image=curr_full_img)
+
+        # Also, at the next stage, compare against the last box, not the original one
+        prev_roi_for_stage_full = (last_ntl, last_nbr)
 
     if not last_good:
-        # Fall back to standard template matching
+        # Fall back to standard template matching on full image
         tl, br, dtheta = template_matching(base_template_img, curr_full_img, base_prev_roi, section_number, logger)
-        return tl, br, dtheta, stage_boxes  # stage_boxes likely empty
+        return tl, br, dtheta, stage_boxes
 
-    # Rotation from the final affine
-    delta_theta = 0.0
+    # Rotation estimate from the last affine
     try:
         delta_theta = estimate_rotation_deg_from_affine(last_M)
     except Exception:
-        pass
+        delta_theta = 0.0
 
     return (int(last_ntl[0]), int(last_ntl[1])), (int(last_nbr[0]), int(last_nbr[1])), delta_theta, stage_boxes
 
