@@ -1694,7 +1694,7 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
     final_poly = rotated_poly_from_aabb_yup(image, top_left, bottom_right, new_rot_deg)
     qa_polys.append(final_poly)
 
-    draw_overlay(image, f"PYR_QA_{section_number}", qa_polys, section_number=section_number, logger=logger)
+    draw_overlay(image, f"PYR_BB_{section_number}", qa_polys, section_number=section_number, logger=logger)
 
     # --- Now safe to crop with rotation (uses REPLICATE border) ---
     cropped_image = crop_rotated_from_yup(image, top_left, bottom_right, new_rot_deg, logger=logger)
