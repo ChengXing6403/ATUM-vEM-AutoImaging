@@ -69,6 +69,9 @@ class PersistentMonitorUI:
             "roi_dwell": 4,
             "buffer_width_percentage": 20,
             "use_pyramids": False,
+            "pyramid_levels": 3,          # >= 1
+            "pyramid_margin_frac": 0.15,  # 0.0–0.5 is typical
+            "matcher_ratio": 0.75,        # Lowe's ratio for KNN (0.6–0.9 typical)
             "sift_edgeThreshold": 10,
             "sift_sigma": 1.6,
             "sift_contrastThreshold": 0.04,
@@ -210,6 +213,22 @@ class PersistentMonitorUI:
         make_param_input(misc_frame, "Buffer % Width/Height", "buffer_width_percentage")
         self.use_pyramids_var.set(self.params.get("use_pyramids", False))
         ttk.Checkbutton(misc_frame, text="Use Pyramids", variable=self.use_pyramids_var).pack(anchor="w")
+
+        # (If you want to hide these when 'Use Pyramids' is unchecked, you can later add a trace on the checkbox.)
+        row_pl = ttk.Frame(misc_frame); row_pl.pack(fill="x", pady=2)
+        ttk.Label(row_pl, text="Pyramid Levels").pack(side=tk.LEFT)
+        entry_pl = ttk.Entry(row_pl, width=8)
+        entry_pl.insert(0, str(self.params.get("pyramid_levels", 3)))
+        entry_pl.pack(side=tk.RIGHT)
+        self.entries["pyramid_levels"] = entry_pl
+
+        # --- Matcher settings ---
+        row_mr = ttk.Frame(misc_frame); row_mr.pack(fill="x", pady=2)
+        ttk.Label(row_mr, text="Matcher Ratio (0.6–0.9)").pack(side=tk.LEFT)
+        entry_mr = ttk.Entry(row_mr, width=8)
+        entry_mr.insert(0, str(self.params.get("matcher_ratio", 0.75)))
+        entry_mr.pack(side=tk.RIGHT)
+        self.entries["matcher_ratio"] = entry_mr
 
         self.af_off_var.set(self.params.get("af_off_area", False))
         ttk.Checkbutton(misc_frame, text="AF off area (shift AF/AS 2× width right)", variable=self.af_off_var).pack(anchor="w")

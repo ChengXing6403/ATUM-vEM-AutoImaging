@@ -317,10 +317,6 @@ def compute_features_and_descriptors(gray1, gray2, feature_detector, scale_facto
     for kp in kp2:
         kp2_full.append(cv2.KeyPoint(kp.pt[0] / scale_factor, kp.pt[1] / scale_factor, kp.size / scale_factor, kp.angle, kp.response, kp.octave, kp.class_id))
 
-    # TODO: implement FLANN based matcher, make this matching stuff its own function
-    if len(des2) > 2 ** 18:
-        des2 = des2[: 2 ** 18 - 10]
-
     return kp1_full, kp2_full, des1, des2, norm_type
 
 
@@ -712,7 +708,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     logger.log("Using FLANN (fallback to BF if < 3 matches)", level="INFO")
     start = time.time()
 
-    RATIO = 0.75
+    RATIO = float(UI_PARAMS.get("matcher_ratio", 0.75))
     MIN_MATCHES_FOR_MODEL = 3 
     BF_MAX_DESCRIPTORS = 2**18
     BF_SAMPLE_SEED = None
