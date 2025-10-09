@@ -46,9 +46,14 @@ selected_shape = None
 selected_shapes = []
 drag_offset = (0, 0)  # Offset between the shape's position and the mouse click point
 
-OVERVIEW_FOV_UM = None   # total FOV width/height in micrometers (assumed square)
-SCREEN_W = 0             # current displayed image width (after resize)
-SCREEN_H = 0             # current displayed image height (after resize)
+# ------------ UI/label styling + layout ------------
+LABEL_FONT_SCALE     = 0.5   # <--- make text smaller/larger here
+LABEL_TEXT_THICKNESS = 1     # <--- text thickness
+SHAPE_THICKNESS      = 2     # <--- line thickness for shapes
+
+SIDEBAR_W            = 280   # <--- width of right sidebar (px)
+OVERVIEW_FOV_UM      = None  # set by displayAcquisition_ROI(...)
+SCREEN_W, SCREEN_H   = 0, 0  # size of the displayed image (no sidebar)
 
 def main():
     if len(sys.argv) != 2:
@@ -154,7 +159,8 @@ def Normalize_Scale(json_output, rois, scaling_factors):
 
 
 def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name, testing, img_N, overview_fov_um=None):
-    global img_center
+    global img_center, OVERVIEW_FOV_UM
+    OVERVIEW_FOV_UM = overview_fov_um
     if testing == 0:
         buffer = Rh.GetAquisitionAsImageBuffer(acquisitionId=acquisitionId, dms_stub=dms_stub, clientId=clientId)
         if buffer is None:
@@ -175,22 +181,26 @@ def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name, testing, img
 
     # set global values so we can resize to normalized cords later
     img_center = (0.5, 0.5)
-    resized_img_cv = resize_image_to_screen(img_cv) # Here we resize
-    s = np.shape(resized_img_cv)
-    scaling_factors = (1/s[0], 1/s[1])
+    resized_img_cv = resize_image_to_screen(img_cv)
+    h, w = resized_img_cv.shape[:2]
+    scaling_factors = (1.0 / h, 1.0 / w)
+    global SCREEN_W, SCREEN_H
+    SCREEN_H, SCREEN_W = resized_img_cv.shape[0], resized_img_cv.shape[1]
 
-    global SCREEN_H, SCREEN_W
-    SCREEN_H, SCREEN_W = s[0], s[1]
-
-    cv2.imshow("Select ROI", resized_img_cv)
+    # The callback will receive the *base image*; we will draw on a canvas per frame.
+    cv2.imshow("Select ROI", create_canvas_with_sidebar(resized_img_cv))
     cv2.setMouseCallback("Select ROI", draw_shape, param=resized_img_cv)
 
     while True:
-        img_copy = resized_img_cv.copy()
-        draw_all_shapes(img_copy)
-        draw_command_bar(img_copy)
-        cv2.imshow("Select ROI", img_copy)
-        
+        # start from base image copy
+        base = resized_img_cv.copy()
+        # draw shapes & overlays onto base
+        draw_all_shapes(base)
+        # compose into canvas with sidebar
+        canvas = create_canvas_with_sidebar(base)
+        draw_sidebar(canvas)
+
+        cv2.imshow("Select ROI", canvas)
         key = cv2.waitKey(0) & 0xFF
         if key == ord('e') or key == ord('E'):
             set_mode("ellipse")
@@ -209,7 +219,7 @@ def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name, testing, img
         elif key == ord('r') or key == ord('R'):  # Enter rotation mode
             set_mode("rotate")
         elif key == ord('d') or key == ord('D'):  # Delete selected shapes
-            delete_shapes(img_copy)
+            delete_shapes()
         elif key == ord('q') or key == ord('Q'):
             break
     
@@ -297,13 +307,55 @@ def draw_shape(event, x, y, flags, param):
     elif mode == "rectangle":
         handle_rectangle(event, x, y, img_copy)
 
-    draw_command_bar(img_copy)
     draw_all_shapes(img_copy)  # Draw existing shapes
-    cv2.imshow("Select ROI", img_copy)  # Show updated image in real-time
+    canvas = create_canvas_with_sidebar(img_copy)
+    draw_sidebar(canvas)
+    cv2.imshow("Select ROI", canvas)
+
+
+def create_canvas_with_sidebar(img):
+    """
+    Returns a canvas with the original image on the left and a sidebar on the right.
+    Mouse events use the full canvas; we will ignore clicks inside the sidebar.
+    """
+    h, w = img.shape[:2]
+    canvas = np.zeros((h, w + SIDEBAR_W, 3), dtype=np.uint8)
+    canvas[:, :w] = img
+    canvas[:, w:] = (50, 50, 50)  # sidebar background
+    return canvas
+
+def draw_sidebar(canvas):
+    """Draw command instructions in the right sidebar (no overlap)."""
+    h, w = canvas.shape[:2]
+    x0 = w - SIDEBAR_W + 12
+    y0 = 20
+    dy = 22
+
+    lines = [
+        "Commands:",
+        "E - Ellipse",
+        "P - Polygon (R-click to close)",
+        "C - Circle",
+        "B - Box",
+        "S - Select, D - Delete",
+        "M - Move, R - Rotate",
+        "W - Clear All",
+        "Q - Quit",
+        "",
+        f"Mode: {mode.capitalize()}"
+    ]
+
+    for i, text in enumerate(lines):
+        y = y0 + i*dy
+        cv2.putText(canvas, text, (x0, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255,255,255), 1, cv2.LINE_AA)
+
 
 # handles shape movement
 def handle_move(event, x, y):
     global selected_shape, drag_offset
+
+    if x >= SCREEN_W:
+        return
 
     if event == cv2.EVENT_LBUTTONDOWN:
         # Check if any shape is clicked
@@ -326,6 +378,9 @@ def handle_move(event, x, y):
 def handle_select(event, x, y):
     global selected_shapes
 
+    if x >= SCREEN_W:
+        return
+
     if event == cv2.EVENT_LBUTTONDOWN:
         # Select all the shapes
         shape = select_shape(x, y)
@@ -346,6 +401,9 @@ def rotate_point_around_center(point, angle):
 # handles rotation
 def handle_rotation(event, x, y):
     global selected_shape, tmpangle, strangle
+
+    if x >= SCREEN_W:
+        return
 
     if event == cv2.EVENT_LBUTTONDOWN:
         selected_shape = select_shape(x, y)  # Select the shape
@@ -453,6 +511,9 @@ def set_mode(new_mode):
 def handle_ellipse(event, x, y, img_copy):
     global ellipse_center, drawing, ellipse_axes, draw_clr
 
+    if x >= SCREEN_W:
+        return
+
     if event == cv2.EVENT_LBUTTONDOWN:
         ellipse_center = (x, y) # This is still the center, but also the offset
         drawing = True
@@ -469,6 +530,9 @@ def handle_ellipse(event, x, y, img_copy):
 
 def handle_polygon(event, x, y, img_copy):
     global points, drawing, tmp, draw_clr
+
+    if x >= SCREEN_W:
+        return
 
     if event == cv2.EVENT_LBUTTONDOWN:
         tmp = (x, y)
@@ -489,6 +553,9 @@ def handle_polygon(event, x, y, img_copy):
 def handle_circle(event, x, y, img_copy):
     global circle_center, circle_radius, drawing, draw_clr
 
+    if x >= SCREEN_W:
+        return
+
     if event == cv2.EVENT_LBUTTONDOWN:
         circle_center = (x, y)
         drawing = True
@@ -503,43 +570,48 @@ def handle_circle(event, x, y, img_copy):
 
 
 def _draw_size_label(img, tl, br, fov_um, screen_w, screen_h):
-    """
-    Draw a small label with width/height in pixels and µm (if fov_um is provided).
-    tl, br are (x,y) in screen coords on the *resized* image.
-    """
-    x1, y1 = tl
-    x2, y2 = br
-    w_px = abs(x2 - x1)
-    h_px = abs(y2 - y1)
+    x1, y1 = tl; x2, y2 = br
+    w_px = abs(x2 - x1); h_px = abs(y2 - y1)
 
-    # If we know the overview FOV, convert fraction of screen to micrometers.
-    # Assumes square FOV: full displayed width == FOV (µm), same for height.
     text_um = ""
     if fov_um is not None and screen_w > 0 and screen_h > 0:
         w_um = (w_px / float(screen_w)) * float(fov_um)
         h_um = (h_px / float(screen_h)) * float(fov_um)
         text_um = f"  |  {w_um:.1f}×{h_um:.1f} µm"
 
-    label = f"{w_px} by {h_px} px{text_um}"
+    label = f"{w_px}×{h_px} px{text_um}"
 
-    # Draw a filled background box and the text near the bottom-right corner of the rect
     pad = 4
-    (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-    bx1 = min(x1, x2)
-    by1 = min(y1, y2)
-    bx2 = max(x1, x2)
-    by2 = max(y1, y2)
-    tx = bx2 - tw - 2*pad if bx2 - bx1 >= tw + 2*pad else bx1 + pad
-    ty = by2 - pad if by2 - by1 >= th + 2*pad else by1 + th + pad
+    (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, LABEL_FONT_SCALE, LABEL_TEXT_THICKNESS)
+    bx1, by1 = min(x1, x2), min(y1, y2)
+    bx2, by2 = max(x1, x2), max(y1, y2)
+    tx = bx2 - tw - 2*pad if (bx2 - bx1) >= (tw + 2*pad) else bx1 + pad
+    ty = by2 - pad         if (by2 - by1) >= (th + 2*pad) else by1 + th + pad
 
-    # background
     cv2.rectangle(img, (tx - pad, ty - th - pad), (tx + tw + pad, ty + pad), (0, 0, 0), -1)
-    # text
-    cv2.putText(img, label, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+    cv2.putText(img, label, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, LABEL_FONT_SCALE, (255, 255, 255), LABEL_TEXT_THICKNESS, cv2.LINE_AA)
+
+
+def _rect_rotated_screen_pts(roi):
+    """
+    Return 4 polygon points (screen coords) for a rectangle ROI:
+    roi["center"], roi["points"] (relative to center), roi["rotation_angle"] in deg.
+    Works for rotated rectangles (and is robust while moving).
+    """
+    rotp = [rotate_point_around_center(p, np.deg2rad(adjust_angle(roi["rotation_angle"])))
+            for p in roi["points"]]
+    return [(p[0] + roi["center"][0], p[1] + roi["center"][1]) for p in rotp]
+
+def _aabb_from_pts(pts):
+    xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
+    return (int(min(xs)), int(min(ys))), (int(max(xs)), int(max(ys)))
 
 
 def handle_rectangle(event, x, y, img_copy):
     global rectangle_start, drawing, draw_clr
+
+    if x >= SCREEN_W:
+        return
 
     if event == cv2.EVENT_LBUTTONDOWN:
         rectangle_start = (x, y)
@@ -548,9 +620,7 @@ def handle_rectangle(event, x, y, img_copy):
     elif event == cv2.EVENT_MOUSEMOVE and drawing:
         top_left = (min(rectangle_start[0], x), min(rectangle_start[1], y))
         bottom_right = (max(rectangle_start[0], x), max(rectangle_start[1], y))
-        cv2.rectangle(img_copy, top_left, bottom_right, draw_clr, 2)
-
-        # NEW: live size label (px + µm if FOV known)
+        cv2.rectangle(img_copy, top_left, bottom_right, draw_clr, SHAPE_THICKNESS)
         _draw_size_label(img_copy, top_left, bottom_right, OVERVIEW_FOV_UM, SCREEN_W, SCREEN_H)
 
     elif event == cv2.EVENT_LBUTTONUP and drawing:
@@ -573,7 +643,7 @@ def handle_rectangle(event, x, y, img_copy):
             })
 
         # OPTIONAL: draw final label once on release too
-        cv2.rectangle(img_copy, top_left, bottom_right, draw_clr, 2)
+        cv2.rectangle(img_copy, top_left, bottom_right, draw_clr, SHAPE_THICKNESS)
         _draw_size_label(img_copy, top_left, bottom_right, OVERVIEW_FOV_UM, SCREEN_W, SCREEN_H)
 
         drawing = False
@@ -607,22 +677,22 @@ def draw_all_shapes(img):
                 break
 
         if roi["shape"] == "ellipse":
-            cv2.ellipse(img, roi["center"], roi["axes"], adjust_angle(roi["rotation_angle"]), 0, 360, color, 2)
+            cv2.ellipse(img, roi["center"], roi["axes"], adjust_angle(roi["rotation_angle"]), 0, 360, color, SHAPE_THICKNESS)
         elif roi["shape"] == "rectangle":
-            rotp = [rotate_point_around_center(point, np.deg2rad(adjust_angle(roi["rotation_angle"]))) for point in roi["points"]]
-            wrtocenter = [(point[0] + roi["center"][0], point[1] + roi["center"][1]) for point in rotp]
-            points_array = np.array(wrtocenter, dtype=np.int32).reshape((-1, 1, 2))
-            cv2.polylines(img, [points_array], isClosed=True, color=color, thickness=2)
+            pts = _rect_rotated_screen_pts(roi)
+            points_array = np.array(pts, dtype=np.int32).reshape((-1, 1, 2))
+            cv2.polylines(img, [points_array], isClosed=True, color=color, thickness=SHAPE_THICKNESS)
 
-            if abs(adjust_angle(roi["rotation_angle"])) < 1e-6 and "start" in roi and "end" in roi:
-                _draw_size_label(img, roi["start"], roi["end"], OVERVIEW_FOV_UM, SCREEN_W, SCREEN_H)
+            # Label from the axis-aligned bounding box of the rotated rect
+            tl, br = _aabb_from_pts(pts)
+            _draw_size_label(img, tl, br, OVERVIEW_FOV_UM, SCREEN_W, SCREEN_H)
         elif roi["shape"] == "polygon":
             rotp = [rotate_point_around_center(point, np.deg2rad(adjust_angle(roi["rotation_angle"]))) for point in roi["points"]]
             wrtocenter = [(point[0] + roi["center"][0], point[1] + roi["center"][1]) for point in rotp]
             points_array = np.array(wrtocenter, dtype=np.int32).reshape((-1, 1, 2))
-            cv2.polylines(img, [points_array], isClosed=True, color=color, thickness=2)
+            cv2.polylines(img, [points_array], isClosed=True, color=color, thickness=SHAPE_THICKNESS)
         elif roi["shape"] == "circle":
-            cv2.circle(img, roi["center"], roi["radius"], color, 2)
+            cv2.circle(img, roi["center"], roi["radius"], color, SHAPE_THICKNESS)
 
 if __name__ == "__main__":
     main()
