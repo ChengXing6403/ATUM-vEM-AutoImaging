@@ -47,9 +47,9 @@ selected_shapes = []
 drag_offset = (0, 0)  # Offset between the shape's position and the mouse click point
 
 # ------------ UI/label styling + layout ------------
-LABEL_FONT_SCALE     = 0.5   # <--- make text smaller/larger here
+LABEL_FONT_SCALE     = 0.4   # <--- make text smaller/larger here
 LABEL_TEXT_THICKNESS = 1     # <--- text thickness
-SHAPE_THICKNESS      = 2     # <--- line thickness for shapes
+SHAPE_THICKNESS      = 1     # <--- line thickness for shapes
 
 SIDEBAR_W            = 280   # <--- width of right sidebar (px)
 OVERVIEW_FOV_UM      = None  # set by displayAcquisition_ROI(...)

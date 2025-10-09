@@ -917,7 +917,7 @@ def draw_overlay(img, name, polys=None, section_number=0, logger=None):
                     pts = np.array(poly, dtype=np.float32).reshape(-1, 2)
                     pts_disp = np.stack([pts[:,0]*scale, pts[:,1]*scale], axis=1).astype(np.int32).reshape((-1,1,2))
                     color = colours[i % len(colours)]
-                    cv2.polylines(disp, [pts_disp], isClosed=True, color=color, thickness=2)
+                    cv2.polylines(disp, [pts_disp], isClosed=True, color=color, thickness=1)
                 except Exception as e:
                     if logger: logger.log(f"draw_overlay polygon error: {e}", "WARN")
 
