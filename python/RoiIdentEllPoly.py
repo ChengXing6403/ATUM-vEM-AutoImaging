@@ -582,8 +582,6 @@ def _draw_size_label(img, tl, br, fov_um, screen_w, screen_h):
     else:
         label = f"{w_px}x{h_px} px{text_um}"
 
-    label = f"{w_px}x{h_px} px{text_um}"
-
     pad = 4
     (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, LABEL_FONT_SCALE, LABEL_TEXT_THICKNESS)
     bx1, by1 = min(x1, x2), min(y1, y2)
