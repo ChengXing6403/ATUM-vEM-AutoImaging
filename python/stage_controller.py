@@ -1194,7 +1194,9 @@ def cordConversion_pixel_to_normalized(image, tl, br, rotation_deg):
 def process_first_image(image_path, img_name, output_folder, section_number, logger):
     """Process the first image with ROI selection."""
     image = cv2.imread(image_path)
-    rois, scaling_factors, img = displayAcquisition_ROI("671a6ea12e87802ced00b7b1", None, None, "Overview", 1, image)
+
+    global FOV
+    rois, scaling_factors, img = displayAcquisition_ROI("671a6ea12e87802ced00b7b1", None, None, "Overview", 1, image, overview_fov_um=FOVO)
 
     # TODO: Doesnt support no ROI selections
     if rois == []:

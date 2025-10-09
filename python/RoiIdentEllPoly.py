@@ -46,6 +46,10 @@ selected_shape = None
 selected_shapes = []
 drag_offset = (0, 0)  # Offset between the shape's position and the mouse click point
 
+OVERVIEW_FOV_UM = None   # total FOV width/height in micrometers (assumed square)
+SCREEN_W = 0             # current displayed image width (after resize)
+SCREEN_H = 0             # current displayed image height (after resize)
+
 def main():
     if len(sys.argv) != 2:
         print("Usage: script.py <input1>") # added a testing flag
@@ -60,7 +64,7 @@ def main():
             dms_stub = Rh.RhodiumDataModel_grpc.ModelManagementStub(dms_channel)
 
             # Display the acquisition image and allow user to select ROIs
-            rois, scaling_factors, img = displayAcquisition_ROI(acqId, dms_stub, G_CLIENT_ID, "Overview", 0, None)
+            rois, scaling_factors, img = displayAcquisition_ROI(acqId, dms_stub, G_CLIENT_ID, "Overview", 0, None, overview_fov_um=None)
             
             # Prepare JSON output with selected ROIs
             json_output = []
@@ -149,7 +153,7 @@ def Normalize_Scale(json_output, rois, scaling_factors):
             })
 
 
-def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name, testing, img_N):
+def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name, testing, img_N, overview_fov_um=None):
     global img_center
     if testing == 0:
         buffer = Rh.GetAquisitionAsImageBuffer(acquisitionId=acquisitionId, dms_stub=dms_stub, clientId=clientId)
@@ -174,6 +178,9 @@ def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name, testing, img
     resized_img_cv = resize_image_to_screen(img_cv) # Here we resize
     s = np.shape(resized_img_cv)
     scaling_factors = (1/s[0], 1/s[1])
+
+    global SCREEN_H, SCREEN_W
+    SCREEN_H, SCREEN_W = s[0], s[1]
 
     cv2.imshow("Select ROI", resized_img_cv)
     cv2.setMouseCallback("Select ROI", draw_shape, param=resized_img_cv)
@@ -494,16 +501,58 @@ def handle_circle(event, x, y, img_copy):
             selected_rois.append({"shape": "circle", "center": circle_center, "radius": circle_radius, "rotation_angle": 0})
         drawing = False
 
+
+def _draw_size_label(img, tl, br, fov_um, screen_w, screen_h):
+    """
+    Draw a small label with width/height in pixels and µm (if fov_um is provided).
+    tl, br are (x,y) in screen coords on the *resized* image.
+    """
+    x1, y1 = tl
+    x2, y2 = br
+    w_px = abs(x2 - x1)
+    h_px = abs(y2 - y1)
+
+    # If we know the overview FOV, convert fraction of screen to micrometers.
+    # Assumes square FOV: full displayed width == FOV (µm), same for height.
+    text_um = ""
+    if fov_um is not None and screen_w > 0 and screen_h > 0:
+        w_um = (w_px / float(screen_w)) * float(fov_um)
+        h_um = (h_px / float(screen_h)) * float(fov_um)
+        text_um = f"  |  {w_um:.1f}×{h_um:.1f} µm"
+
+    label = f"{w_px} by {h_px} px{text_um}"
+
+    # Draw a filled background box and the text near the bottom-right corner of the rect
+    pad = 4
+    (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+    bx1 = min(x1, x2)
+    by1 = min(y1, y2)
+    bx2 = max(x1, x2)
+    by2 = max(y1, y2)
+    tx = bx2 - tw - 2*pad if bx2 - bx1 >= tw + 2*pad else bx1 + pad
+    ty = by2 - pad if by2 - by1 >= th + 2*pad else by1 + th + pad
+
+    # background
+    cv2.rectangle(img, (tx - pad, ty - th - pad), (tx + tw + pad, ty + pad), (0, 0, 0), -1)
+    # text
+    cv2.putText(img, label, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+
+
 def handle_rectangle(event, x, y, img_copy):
     global rectangle_start, drawing, draw_clr
 
     if event == cv2.EVENT_LBUTTONDOWN:
         rectangle_start = (x, y)
         drawing = True
+
     elif event == cv2.EVENT_MOUSEMOVE and drawing:
         top_left = (min(rectangle_start[0], x), min(rectangle_start[1], y))
         bottom_right = (max(rectangle_start[0], x), max(rectangle_start[1], y))
         cv2.rectangle(img_copy, top_left, bottom_right, draw_clr, 2)
+
+        # NEW: live size label (px + µm if FOV known)
+        _draw_size_label(img_copy, top_left, bottom_right, OVERVIEW_FOV_UM, SCREEN_W, SCREEN_H)
+
     elif event == cv2.EVENT_LBUTTONUP and drawing:
         top_left = (min(rectangle_start[0], x), min(rectangle_start[1], y))
         top_right = (min(rectangle_start[0], x), max(rectangle_start[1], y))
@@ -512,10 +561,23 @@ def handle_rectangle(event, x, y, img_copy):
         center = np.mean([top_left, bottom_right], axis=0)
         pt = [top_left, top_right, bottom_right, bottom_left]
         ps = [(point[0] - center[0], point[1] - center[1]) for point in pt]
+
         if bottom_right[0] - top_left[0] > 0 and bottom_right[1] - top_left[1] > 0:
-            selected_rois.append({"shape": "rectangle", "center": center, "start": top_left, "end": bottom_right, "points": ps, "rotation_angle": 0})
-        # ps.clear()
+            selected_rois.append({
+                "shape": "rectangle",
+                "center": center,
+                "start": top_left,
+                "end": bottom_right,
+                "points": ps,
+                "rotation_angle": 0
+            })
+
+        # OPTIONAL: draw final label once on release too
+        cv2.rectangle(img_copy, top_left, bottom_right, draw_clr, 2)
+        _draw_size_label(img_copy, top_left, bottom_right, OVERVIEW_FOV_UM, SCREEN_W, SCREEN_H)
+
         drawing = False
+
 
 # update Img with all shapes
 
@@ -551,6 +613,9 @@ def draw_all_shapes(img):
             wrtocenter = [(point[0] + roi["center"][0], point[1] + roi["center"][1]) for point in rotp]
             points_array = np.array(wrtocenter, dtype=np.int32).reshape((-1, 1, 2))
             cv2.polylines(img, [points_array], isClosed=True, color=color, thickness=2)
+
+            if abs(adjust_angle(roi["rotation_angle"])) < 1e-6 and "start" in roi and "end" in roi:
+                _draw_size_label(img, roi["start"], roi["end"], OVERVIEW_FOV_UM, SCREEN_W, SCREEN_H)
         elif roi["shape"] == "polygon":
             rotp = [rotate_point_around_center(point, np.deg2rad(adjust_angle(roi["rotation_angle"]))) for point in roi["points"]]
             wrtocenter = [(point[0] + roi["center"][0], point[1] + roi["center"][1]) for point in rotp]
