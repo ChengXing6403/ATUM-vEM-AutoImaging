@@ -577,9 +577,12 @@ def _draw_size_label(img, tl, br, fov_um, screen_w, screen_h):
     if fov_um is not None and screen_w > 0 and screen_h > 0:
         w_um = (w_px / float(screen_w)) * float(fov_um)
         h_um = (h_px / float(screen_h)) * float(fov_um)
-        text_um = f"  |  {w_um:.1f}×{h_um:.1f} µm"
+        text_um = f"{w_um:.1f}x{h_um:.1f} um"
+        label = f"{text_um}"
+    else:
+        label = f"{w_px}x{h_px} px{text_um}"
 
-    label = f"{w_px}×{h_px} px{text_um}"
+    label = f"{w_px}x{h_px} px{text_um}"
 
     pad = 4
     (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, LABEL_FONT_SCALE, LABEL_TEXT_THICKNESS)
