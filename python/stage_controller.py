@@ -1110,8 +1110,6 @@ def cordConversion_normalized_to_real(jsons_geo, fov_real):
         real_h = height_val * FOVO
         real_rot = rotation_deg
 
-        real_rot = angle_cw_yup_to_ccw_screen(real_rot)
-
         # Define the polygon
         rectangle = {
                 "Rectangle": {
