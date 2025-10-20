@@ -392,6 +392,14 @@ def scale_aabb_yup_around_center(tl, br, scale):
     return ntl, nbr
 
 
+def angle_cw_yup_to_ccw_screen(a_deg: float) -> float:
+    """
+    Convert your internal CW (y-up) angle to CCW (y-down) for the microscope.
+    Net effect is a sign flip, then normalize into [0,360).
+    """
+    return (-float(a_deg)) % 360.0
+
+
 def enforce_min_size_yup(tl, br, min_px=1.0):
     """
     Ensure width/height are positive to avoid zero/negative crops after clamping.
@@ -1102,6 +1110,8 @@ def cordConversion_normalized_to_real(jsons_geo, fov_real):
         real_h = height_val * FOVO
         real_rot = rotation_deg
 
+        real_rot = angle_cw_yup_to_ccw_screen(real_rot)
+
         # Define the polygon
         rectangle = {
                 "Rectangle": {
@@ -1175,6 +1185,8 @@ def cordConversion_pixel_to_normalized(image, tl, br, rotation_deg):
 
     # normalize angle to [0, 360)
     rot = rotation_deg % 360.0
+
+    rot = angle_cw_yup_to_ccw_screen(rot)
 
     jsons.append({
         "Rectangle": {
