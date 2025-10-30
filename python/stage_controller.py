@@ -577,38 +577,45 @@ def make_flann(detector, des_dtype):
 
 
 def bounding_box_calculation(M, img1, img2, prev_roi, logger):
-    # img1: template (cropped), img2: overview
     h1, w1 = img1.shape[:2]
-    H2, W2  = img2.shape[:2]
+    H2, W2 = img2.shape[:2]
 
-    # 4 template corners in screen coords (x right, y down)
+    # template of BB to transform 
     corners = np.array([[0, 0],
                         [w1, 0],
                         [w1, h1],
-                        [0,  h1]], dtype=np.float32)  # 4x2
+                        [0,  h1]], dtype=np.float64)  # 4x2
 
-    # apply 2x3 affine
-    ones = np.ones((4,1), dtype=np.float32)
-    pts1 = np.hstack([corners, ones])                  # 4x3
-    rot  = (pts1 @ M.T).astype(np.float32)             # 4x2 in screen coords
+    ones = np.ones((4, 1), dtype=np.float64)
+    pts1 = np.hstack([corners, ones])
+    rot = (pts1 @ M.T).astype(np.float64)  # 4x2 screen coords
 
-    # AABB in screen coords
-    min_x, min_y = float(rot[:,0].min()), float(rot[:,1].min())
-    max_x, max_y = float(rot[:,0].max()), float(rot[:,1].max())
+    # get angle, derotate to get axis aligned tl and br
+    angle_deg = estimate_rotation_deg_from_affine(M)
+    angle_rad = np.deg2rad(angle_deg)
+    R = np.array([[np.cos(angle_rad), -np.sin(angle_rad)],
+                  [np.sin(angle_rad),  np.cos(angle_rad)]], dtype=np.float64)
+    R_inv = R.T  # inverse rotation
 
-    # convert AABB to (x, y_up)
-    ntl = (min_x, H2 - min_y)
-    nbr = (max_x, H2 - max_y)
+    A = M[:, :2].astype(np.float64)
+    t = M[:, 2]
+    cx, cy = w1 / 2.0, h1 / 2.0
+    center_affine = (A @ np.array([cx, cy]) + t).astype(np.float64)
 
-    # sizes (y_up)
+    rot_deproj = ((rot - center_affine) @ R_inv.T) + center_affine
+    min_x, min_y = rot_deproj[:, 0].min(), rot_deproj[:, 1].min()
+    max_x, max_y = rot_deproj[:, 0].max(), rot_deproj[:, 1].max()
+    ntl = (min_x, min_y)
+    nbr = (max_x, max_y)
+    logger.log(f"Affine rotation: {angle_deg:.2f}", "INFO")
+
     nwidth  = nbr[0] - ntl[0]
     nheight = ntl[1] - nbr[1]
 
-    ptl, pbr = prev_roi  # (x, y_up)
+    ptl, pbr = prev_roi
     pwidth  = pbr[0] - ptl[0]
     pheight = ptl[1] - pbr[1]
 
-    # visualize: current poly (rot) is already screen coords; prev ROI needs conversion
     try:
         poly_curr = rot  # 4x2 screen
         poly_prev = rotated_poly_from_aabb_yup(img2, ptl, pbr, 0.0)  # returns screen coords
