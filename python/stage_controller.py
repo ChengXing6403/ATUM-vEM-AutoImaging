@@ -597,8 +597,9 @@ def bounding_box_calculation(M, img1, img2, prev_roi, logger):
     max_x, max_y = float(rot[:,0].max()), float(rot[:,1].max())
 
     # convert AABB to (x, y_up)
-    ntl = (min_x, H2 - min_y)
-    nbr = (max_x, H2 - max_y)
+    ntl = (min_x, min_y)
+    nbr = (max_x, max_y)
+
 
     # sizes (y_up)
     nwidth  = nbr[0] - ntl[0]
