@@ -1732,7 +1732,7 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
     top_left, bottom_right = clamp_and_harden(image, top_left, bottom_right, min_px=1.0)
 
     logger.log("Drawing Image with Matched Box.", level="INFO")
-    new_rot_deg = (prev_rot_deg + delta_theta) % 360.0
+    new_rot_deg = (delta_theta) % 360.0
 
     # --- Build QA overlay: all pyramid stage boxes + final ROI box on the SAME image ---
     qa_polys = []
@@ -1758,7 +1758,7 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
     # cbottom_right = closest_valid_point(image, bottom_right)
 
     # Splice number of rows by y value of points. Splice number of columns by x value of points.
-    logger.log(f"Prev rotation: {prev_rot_deg:.2f} deg, diff: {delta_theta:.2f} deg, New: {new_rot_deg:.2f} deg")
+    logger.log(f"Prev rotation: {prev_rot_deg:.2f} deg, New rotation: {delta_theta:.2f} deg, New: {new_rot_deg:.2f} deg")
 
     # compare_imgs(old_cropped_image, cropped_image)
     # ssim_hm = ssim_test(old_cropped_image, image, top_left, bottom_right)
