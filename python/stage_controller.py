@@ -174,7 +174,8 @@ def load_params_from_ui_format(params_path):
         "stig_every_n": 3,
         "as_max_attempts": 2,
         "as_convergence": 1e-6,
-        "as_step": 1e-6
+        "as_step": 1e-6,
+        "remove_scale_shear": False
     }
 
     if not os.path.exists(params_path):
@@ -321,6 +322,28 @@ def compute_features_and_descriptors(gray1, gray2, feature_detector, scale_facto
 
 
 # Shape Transformations and Utilities
+
+def constrain_affine_to_rotation_translation(M, logger=None):
+    """
+    Removes scale and shear from a 2x3 affine transform, leaving only rotation + translation.
+    """
+    if M is None or M.shape != (2, 3):
+        if logger: logger.log("Affine constraint skipped: invalid matrix.", "WARN")
+        return M
+
+    A = M[:, :2].astype(np.float64)
+    # Polar decomposition to extract the rotation (closest orthonormal matrix)
+    U, _, Vt = np.linalg.svd(A)
+    R = U @ Vt
+    if np.linalg.det(R) < 0:
+        U[:, -1] *= -1
+        R = U @ Vt
+
+    # Replace the linear part with pure rotation, keep translation
+    M_rot = np.hstack([R, M[:, 2:]])
+    if logger: logger.log(f"Affine constrained to rotation+translation:\n{M_rot}", "INFO")
+    return M_rot
+
 
 def crop_rotated_from_yup(image, tl_yup, br_yup, rotation_deg, logger=None):
     """
@@ -835,6 +858,9 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
         confidence=0.995,
         refineIters=50
     )
+
+    if bool(UI_PARAMS.get("remove_scale_shear", False)):
+        M = constrain_affine_to_rotation_translation(M, logger=logger)
 
     data["Matches"] = matches
     data["Source Points for Matches"] = src_pts

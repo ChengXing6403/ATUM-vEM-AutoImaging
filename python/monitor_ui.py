@@ -36,6 +36,7 @@ class PersistentMonitorUI:
         self.use_clahe_var = tk.BooleanVar()
         self.use_blur_var = tk.BooleanVar()
         self.af_off_var = tk.BooleanVar()
+        self.translation_rotation_only_var = tk.BooleanVar()
         self.setup_ui()
 
         self.root.bind("<Up>", self.cycle_display_mode_up)
@@ -97,7 +98,8 @@ class PersistentMonitorUI:
             "as_convergence": 1e-6,   # meters
             "as_step": 1e-6,          # meters
             # AF burn protection (shift AF/AS area)
-            "af_off_area": False
+            "af_off_area": False,
+            "translation_rotation_only": False
         }
         if not os.path.exists(params_path):
             return defaults
@@ -127,6 +129,7 @@ class PersistentMonitorUI:
             self.params["use_blur"] = self.use_blur_var.get()
             self.params["af_off_area"] = self.af_off_var.get()
             self.params["feature_detector"] = self.feature_detector_var.get()
+            self.params["translation_rotation_only"] = self.translation_rotation_only_var.get()
 
             with open(params_path, "w") as f:
                 json.dump(self.params, f, indent=4)
@@ -232,6 +235,14 @@ class PersistentMonitorUI:
 
         self.af_off_var.set(self.params.get("af_off_area", False))
         ttk.Checkbutton(misc_frame, text="AF off area (shift AF/AS 2× width right)", variable=self.af_off_var).pack(anchor="w")
+
+        self.translation_rotation_only_var.set(self.params.get("translation_rotation_only", False))
+        ttk.Checkbutton(
+            misc_frame,
+            text="Restrict Affine: Translation + Rotation only",
+            variable=self.translation_rotation_only_var
+        ).pack(anchor="w")
+
 
         # Confirm Save
         ttk.Button(right_controls, text="Confirm", command=self.save_params).pack(pady=10, fill="x")
