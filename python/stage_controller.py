@@ -597,9 +597,8 @@ def bounding_box_calculation(M, img1, img2, prev_roi, logger):
     max_x, max_y = float(rot[:,0].max()), float(rot[:,1].max())
 
     # convert AABB to (x, y_up)
-    ntl = (min_x, min_y)
-    nbr = (max_x, max_y)
-
+    ntl = (min_x, H2 - min_y)
+    nbr = (max_x, H2 - max_y)
 
     # sizes (y_up)
     nwidth  = nbr[0] - ntl[0]
@@ -903,6 +902,9 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
             inlier_mask=inliers,
             logger=logger
     )
+
+    poly_true = rotated_poly_from_aabb_yup(image, ntl, nbr, 0.0)
+    draw_overlay(image, f"TEST BB {name}", [poly_true], logger=logger)
 
     return ntl, nbr, good_match, translation, data, M
 
