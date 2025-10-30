@@ -624,6 +624,7 @@ def bounding_box_calculation(M, img1, img2, prev_roi, logger):
     logger.log(f"Prev vs curr top left: [{ptl}], [{ntl}]", "INFO")
     logger.log(f"Prev vs curr bottom right: [{pbr}], [{nbr}]", "INFO")
     logger.log(f"Translation between bounding boxes: [{translation}]", "INFO")
+    logger.log(f"Polygon: [{poly_curr}]", "INFO")
 
     return ntl, nbr, good_match, translation
 
