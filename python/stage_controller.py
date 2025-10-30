@@ -605,8 +605,9 @@ def bounding_box_calculation(M, img1, img2, prev_roi, logger):
     rot_deproj = ((rot - center_affine) @ R_inv.T) + center_affine
     min_x, min_y = rot_deproj[:, 0].min(), rot_deproj[:, 1].min()
     max_x, max_y = rot_deproj[:, 0].max(), rot_deproj[:, 1].max()
-    ntl = (min_x, min_y)
-    nbr = (max_x, max_y)
+    ntl = (min_x, H2 - min_y)
+    nbr = (max_x, H2 - max_y)
+
     logger.log(f"Affine rotation: {angle_deg:.2f}", "INFO")
 
     nwidth  = nbr[0] - ntl[0]
@@ -867,8 +868,8 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
         refineIters=50
     )
 
-    if bool(UI_PARAMS.get("remove_scale_shear", False)):
-        M = constrain_affine_to_rotation_translation(M, logger=logger)
+    # if bool(UI_PARAMS.get("remove_scale_shear", False)):
+    #     M = constrain_affine_to_rotation_translation(M, logger=logger)
 
     data["Matches"] = matches
     data["Source Points for Matches"] = src_pts
