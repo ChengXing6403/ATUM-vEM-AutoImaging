@@ -904,7 +904,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     )
 
     poly_true = rotated_poly_from_aabb_yup(image, ntl, nbr, 0.0)
-    draw_overlay(image, f"TEST BB {name}", [poly_true], logger=logger)
+    draw_overlay(img2, f"TEST BB {name}", [poly_true], logger=logger)
 
     return ntl, nbr, good_match, translation, data, M
 
