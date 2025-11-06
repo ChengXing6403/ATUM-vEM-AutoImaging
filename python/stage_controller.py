@@ -52,7 +52,7 @@ def generate_run_af_json():
             "StackName": "Af",
             "Settings": {
                 "Shape": {
-                    "Beam": {"Name": "SEM"},
+                    "Beam": {"Name": "SEM", "Fov": {"Value": 12E-6, "Unit": "m" }},
                     "Probe": {"Id": "Do not change"},
                     "Geometries": [
                         {
