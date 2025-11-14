@@ -817,7 +817,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
         logger.log("FLANN produced < 3 matches falling back to BF (no ratio filter)", level="WARN")
 
         rng = np.random.default_rng(BF_SAMPLE_SEED)
-        tmp_des = des2_bf
+        tmp_des = des2_f
 
         # Subsample descriptors (and corresponding keypoints) if they exceed threshold
         des1_bf, kp1_bf, idx1_map = limit_descriptors(des1_f, kp1_full, BF_MAX_DESCRIPTORS, rng=rng)
