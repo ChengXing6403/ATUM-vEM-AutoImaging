@@ -9,7 +9,7 @@ from fix_imports import *
 import RhDmsUtils as Rh
 import grpc
 
-import os, sys, json, time
+import os, sys, json, time, re
 import cv2
 import matplotlib.pyplot as plt
 import numpy as np
@@ -1873,15 +1873,57 @@ def handle_QA(image, section_number, logger):
 
     return is_image_good
 
+
+def _safe_argv_term(argv, idx, default=""):
+    """Return argv[idx] if present, else default."""
+    if idx < 0 or idx >= len(argv):
+        return default
+    return argv[idx]
+
+
+def _normalize_operation_name(op_name: str) -> str:
+    """
+    Normalize operation names across legacy/new formats.
+    Example: "runningAutoStig" -> "AutoStig".
+    """
+    if op_name is None:
+        return ""
+    op = str(op_name).strip()
+    if op.startswith("running"):
+        op = op[len("running"):]
+    return op
+
+
+def _parse_stage_position_m(term: str):
+    """
+    Parse stage position terms like '-0.028787715m.' into float meters.
+    Returns None if parsing fails.
+    """
+    if term is None:
+        return None
+    s = str(term).strip()
+    m = re.search(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?", s)
+    if not m:
+        return None
+    try:
+        return float(m.group(0))
+    except Exception:
+        return None
+
 def main():
     # Read command-line arguments
     image_id = sys.argv[1]  # First argument after script name
     iteration = int(sys.argv[2])
+    previous_state = _normalize_operation_name(_safe_argv_term(sys.argv, 6, ""))
+    state_status = _safe_argv_term(sys.argv, 8, "")
 
-    msg = sys.argv[5]
-
-    previous_state = msg.split("is")[0]
-    state_status = msg.split("is")[1]
+    # Optional stage position payload appears for stage-move messages:
+    # term 10 (argv[9]) is "Current", then X at term 15 (argv[14]), Y at term 21 (argv[20]).
+    current_stage_x_m = None
+    current_stage_y_m = None
+    if _safe_argv_term(sys.argv, 9, "").lower() == "current":
+        current_stage_x_m = _parse_stage_position_m(_safe_argv_term(sys.argv, 14, ""))
+        current_stage_y_m = _parse_stage_position_m(_safe_argv_term(sys.argv, 20, ""))
 
     BASE = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement"
     overview_folder = f"{BASE}\\overview_images"
@@ -1898,6 +1940,9 @@ def main():
     logger.log(f"Program Started")
     logger.log(f"Processing iteration {iteration} with image ID {image_id}")
     logger.log(f"System input: {sys.argv}")
+    logger.log(f"Parsed previous_state='{previous_state}', state_status='{state_status}'")
+    if current_stage_x_m is not None or current_stage_y_m is not None:
+        logger.log(f"Parsed stage position (m): X={current_stage_x_m}, Y={current_stage_y_m}")
 
     
     params_path = os.path.join(BASE, "params.json")
@@ -1937,7 +1982,7 @@ def main():
     RANGE_STIG        = float(params.get("as_convergence", 1e-6))  # meters
     STEP_SIZE_STIG    = float(params.get("as_step", 1e-6))         # meters
 
-    if previous_state == "runningMoveStageXy":
+    if previous_state == "MoveStageXy":
         # First iteration: Move stage and request an overview image
         handle_first_iteration(logger)
     else:
@@ -1956,7 +2001,7 @@ def main():
 
         section_number = (dir_size(output_folder) // 2) + 1
         logger.log(f"FOVO={FOVO} um, FOVR={FOVR} um, PIXELCO={PIXELCO}, PIXELCR={PIXELCR}, DWELLO={DWELLO}, DWELLR={DWELLR}")
-        if previous_state == "runningAutoFocus":
+        if previous_state == "AutoFocus":
             # Second iteration: Analyze overview image and request ROI imaging
 
             # After AF: decide whether to run Auto-Stig
@@ -1988,7 +2033,7 @@ def main():
                 # print(json.dumps(fjson, indent=4))
             print(json.dumps(fjson, indent=4))
 
-        elif previous_state == "runningAutoStig":
+        elif previous_state == "AutoStig":
             # Same ROI imaging sequence as after AF:
             cv2.imwrite(os.path.join(overview_folder, f"overview_{section_number}.tif"), imagei)
             overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith("tif")])
@@ -2014,7 +2059,7 @@ def main():
             print(json.dumps(fjson, indent=4))
 
         
-        elif previous_state == "runningGrabImage" and iteration >= 2: 
+        elif previous_state == "GrabImage" and iteration >= 2: 
             # We perform QA repetitivly until we pass to next section.
             # Further iterations: Perform QA or progressive imaging. Assume first image is in focus
             overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
@@ -2054,7 +2099,7 @@ def main():
             logger.log("Unexpected iteration number received.")
 
         # Move to other if statement if this works
-        if previous_state == "runningGrabImage" and iteration == 1:
+        if previous_state == "GrabImage" and iteration == 1:
             RUN_AF_JSON = generate_run_af_json()
             print(json.dumps(RUN_AF_JSON, indent=4))
 

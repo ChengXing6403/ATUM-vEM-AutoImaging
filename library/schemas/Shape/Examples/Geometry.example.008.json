@@ -1,0 +1,46 @@
+{
+    "PointList": {
+        "Points": [
+            {
+                "X": {
+                    "Unit": "m",
+                    "Value": 0.0
+                },
+                "Y": {
+                    "Unit": "m",
+                    "Value": 0.0
+                }
+            },
+            {
+                "X": {
+                    "Unit": "m",
+                    "Value": 10.0
+                },
+                "Y": {
+                    "Unit": "m",
+                    "Value": 0.0
+                }
+            },
+            {
+                "X": {
+                    "Unit": "m",
+                    "Value": 10.0
+                },
+                "Y": {
+                    "Unit": "m",
+                    "Value": 10.0
+                }
+            },
+            {
+                "X": {
+                    "Unit": "m",
+                    "Value": 0.0
+                },
+                "Y": {
+                    "Unit": "m",
+                    "Value": 10.0
+                }
+            }
+        ]
+    }
+}
