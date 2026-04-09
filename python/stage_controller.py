@@ -1604,7 +1604,7 @@ def template_matching(template, image, prev_roi, section_number, logger):
     top_left, bottom_right = clamp_and_harden(image, top_left, bottom_right, min_px=1.0)
 
     # Place holder false value for testing
-    good_match == False
+    # good_match == False
     return (int(top_left[0]), int(top_left[1])), (int(bottom_right[0]), int(bottom_right[1])), delta_theta, bool(good_match)
 
 
