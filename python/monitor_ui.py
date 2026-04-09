@@ -16,6 +16,8 @@ meta_folder =  os.path.join(BASE, "templates_and_metadata")
 params_path = os.path.join(BASE, "params.json")
 autofocus_flag_path = os.path.join(BASE, "autofocus_flag.txt")
 stig_counter_path = os.path.join(BASE, "stig_counter.txt")
+skip_counter_path = os.path.join(BASE, "skip_counter.txt")
+shutdown_pending_path = os.path.join(BASE, "shutdown_pending.txt")
 
 # --- UI Class ---
 class PersistentMonitorUI:
@@ -97,6 +99,8 @@ class PersistentMonitorUI:
             "as_max_attempts": 2,
             "as_convergence": 1e-6,   # meters
             "as_step": 1e-6,          # meters
+            "max_lookback_sections": 3,
+            "max_skip_sections": 3,
             # AF burn protection (shift AF/AS area)
             "af_off_area": False,
             "translation_rotation_only": False
@@ -168,6 +172,13 @@ class PersistentMonitorUI:
                 f.write("0")
         except Exception as e:
             print(f"Warning: could not reset stig counter: {e}")
+        try:
+            with open(skip_counter_path, "w") as f:
+                f.write("0")
+            with open(shutdown_pending_path, "w") as f:
+                f.write("0")
+        except Exception as e:
+            print(f"Warning: could not reset mismatch state files: {e}")
         messagebox.showinfo("Done", "Data folders cleared (except logs).")
 
     def setup_ui(self):
@@ -232,6 +243,20 @@ class PersistentMonitorUI:
         entry_mr.insert(0, str(self.params.get("matcher_ratio", 0.75)))
         entry_mr.pack(side=tk.RIGHT)
         self.entries["matcher_ratio"] = entry_mr
+
+        row_lb = ttk.Frame(misc_frame); row_lb.pack(fill="x", pady=2)
+        ttk.Label(row_lb, text="Max number of lookback sections").pack(side=tk.LEFT)
+        entry_lb = ttk.Entry(row_lb, width=8)
+        entry_lb.insert(0, str(self.params.get("max_lookback_sections", 3)))
+        entry_lb.pack(side=tk.RIGHT)
+        self.entries["max_lookback_sections"] = entry_lb
+
+        row_sk = ttk.Frame(misc_frame); row_sk.pack(fill="x", pady=2)
+        ttk.Label(row_sk, text="Max number of skip sections").pack(side=tk.LEFT)
+        entry_sk = ttk.Entry(row_sk, width=8)
+        entry_sk.insert(0, str(self.params.get("max_skip_sections", 3)))
+        entry_sk.pack(side=tk.RIGHT)
+        self.entries["max_skip_sections"] = entry_sk
 
         self.af_off_var.set(self.params.get("af_off_area", False))
         ttk.Checkbutton(misc_frame, text="AF off area (shift AF/AS 2× width right)", variable=self.af_off_var).pack(anchor="w")

@@ -137,6 +137,76 @@ def should_run_stig() -> bool:
     return read_stig_counter() >= (STIG_EVERY_N - 1)
 
 
+def read_skip_counter() -> int:
+    try:
+        with open(skip_counter_path, "r") as f:
+            return int(f.read().strip())
+    except Exception:
+        return 0
+
+
+def write_skip_counter(v: int):
+    try:
+        with open(skip_counter_path, "w") as f:
+            f.write(str(int(v)))
+    except Exception:
+        pass
+
+
+def read_shutdown_pending() -> bool:
+    try:
+        with open(shutdown_pending_path, "r") as f:
+            return f.read().strip().lower() in ("1", "true", "yes")
+    except Exception:
+        return False
+
+
+def write_shutdown_pending(v: bool):
+    try:
+        with open(shutdown_pending_path, "w") as f:
+            f.write("1" if v else "0")
+    except Exception:
+        pass
+
+
+def build_finish_response():
+    return {
+        "Status": {
+            "Command": "Finish",
+            "Messages": [
+                "All good"
+            ]
+        }
+    }
+
+
+def build_fail_beam_off_response():
+    return {
+        "Status": {
+            "Command": "Fail"
+        },
+        "Microscope": {
+            "StackName": "Microscope",
+            "Settings": {
+                "BeamState": {
+                    "TargetValue": "Off"
+                }
+            }
+        }
+    }
+
+
+def build_success_no_action_response():
+    return {
+        "Status": {
+            "Command": "Success",
+            "Messages": [
+                "Info. no further action required at this site."
+            ]
+        }
+    }
+
+
 # Monitor Communication
 
 def load_params_from_ui_format(params_path):
@@ -175,6 +245,8 @@ def load_params_from_ui_format(params_path):
         "as_max_attempts": 2,
         "as_convergence": 1e-6,
         "as_step": 1e-6,
+        "max_lookback_sections": 3,
+        "max_skip_sections": 3,
         "remove_scale_shear": False
     }
 
@@ -1359,6 +1431,7 @@ def progressive_template_matching(prev_full_img, base_template_img, curr_full_im
     last_ntl = last_nbr = None
     last_M = None
     last_good = False
+    last_good_match = False
 
     # Start with the full image as the search region.
     search_tl_full, search_br_full = full_tl, full_br
@@ -1422,6 +1495,7 @@ def progressive_template_matching(prev_full_img, base_template_img, curr_full_im
 
         # Update trackers
         last_ntl, last_nbr, last_M, last_good = ntl_full, nbr_full, M, True
+        last_good_match = bool(good_match)
 
         # Prepare next stage search area:
         #   crop current image to the matched region (optionally expanded by margin)
@@ -1432,8 +1506,8 @@ def progressive_template_matching(prev_full_img, base_template_img, curr_full_im
 
     if not last_good:
         # Fall back to standard template matching on full image
-        tl, br, dtheta = template_matching(base_template_img, curr_full_img, base_prev_roi, section_number, logger)
-        return tl, br, dtheta, stage_boxes
+        tl, br, dtheta, good_match = template_matching(base_template_img, curr_full_img, base_prev_roi, section_number, logger)
+        return tl, br, dtheta, stage_boxes, good_match
 
     # Rotation estimate from the last affine
     try:
@@ -1441,7 +1515,7 @@ def progressive_template_matching(prev_full_img, base_template_img, curr_full_im
     except Exception:
         delta_theta = 0.0
 
-    return (int(last_ntl[0]), int(last_ntl[1])), (int(last_nbr[0]), int(last_nbr[1])), delta_theta, stage_boxes
+    return (int(last_ntl[0]), int(last_ntl[1])), (int(last_nbr[0]), int(last_nbr[1])), delta_theta, stage_boxes, last_good_match
 
 
 def template_matching(template, image, prev_roi, section_number, logger):
@@ -1457,6 +1531,9 @@ def template_matching(template, image, prev_roi, section_number, logger):
         template, image, name, prev_roi, 1.0, detector, logger, section_number,
         SIFT_params=SIFT_PARAMS if detector == "SIFT" else None
     )
+    if top_left is None or bottom_right is None or M is None:
+        logger.log("template_matching failed: insufficient matches / affine.", level="WARN")
+        return None, None, 0.0, False
     
     # Assume the FAST match is correct, in bounds. This is to create metrics
     truetop_left, truebottom_right = top_left, bottom_right
@@ -1526,7 +1603,9 @@ def template_matching(template, image, prev_roi, section_number, logger):
     # Ensure within image bounds before returning (safe default for all callers)
     top_left, bottom_right = clamp_and_harden(image, top_left, bottom_right, min_px=1.0)
 
-    return (int(top_left[0]), int(top_left[1])), (int(bottom_right[0]), int(bottom_right[1])), delta_theta
+    # Place holder false value for testing
+    good_match == False
+    return (int(top_left[0]), int(top_left[1])), (int(bottom_right[0]), int(bottom_right[1])), delta_theta, bool(good_match)
 
 
 
@@ -1689,25 +1768,16 @@ def rotated_poly_from_aabb_yup(image, tl_yup, br_yup, rotation_deg):
     return rot
 
 
-def process_next_image(image_path, img_name, output_folder, section_number, logger):
-    """Process subsequent images using SIFT stitching."""
-    npz_files = sorted([f for f in os.listdir(output_folder) if f.startswith('metadata_') and f.endswith('.npz')])
-    if not npz_files:
-        print("No previous metadata found.")
-        return
-    
-    # NUMBEROFSECTIONSTOCHECK = 5
-    # AREAPERCENTAGEGOODENOUGH = 0.5
-
-    # for i in range(min(NUMBEROFSECTIONSTOCHECK, len(npz_files))):
-    #     prev_metadata_file = npz_files[-1 -i]
-    #     full_path = os.path.join(output_folder, prev_metadata_file)
-    #     prev_image_path, cropped_path, prev_roi, prev_out_of_bounds = load_features(full_path)
-
-
-    prev_metadata_file = npz_files[-1]
-    full_path = os.path.join(output_folder, prev_metadata_file)
-    prev_image_path, cropped_path, prev_roi, prev_jsons = load_features(full_path)
+def _match_current_from_metadata(metadata_path, current_full_img, section_number, logger):
+    """
+    Run template matching for current image using one historical metadata file.
+    Returns a dict with match results or None if matching failed to produce a bbox.
+    """
+    try:
+        prev_image_path, cropped_path, prev_roi, prev_jsons = load_features(metadata_path)
+    except Exception as e:
+        logger.log(f"Failed loading metadata '{metadata_path}': {e}", level="WARN")
+        return None
 
     prev_rot_deg = 0.0
     if isinstance(prev_jsons, np.ndarray) and len(prev_jsons) > 0 and 'Rectangle' in prev_jsons.item(0):
@@ -1717,21 +1787,79 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
             prev_rot_deg = 0.0
 
     prev_full_img = cv2.imread(str(prev_image_path))
-    old_cropped_image = cv2.imread(str(cropped_path))  # 1x prev ROI
-    image = cv2.imread(str(image_path))                # current full image
+    old_cropped_image = cv2.imread(str(cropped_path))
+    if prev_full_img is None or old_cropped_image is None or current_full_img is None:
+        logger.log(f"Could not read one of the match images for '{metadata_path}'.", level="WARN")
+        return None
 
     stage_boxes = []
     if bool(UI_PARAMS.get("use_pyramids", False)) and int(UI_PARAMS.get("pyramid_levels", 3)) >= 2:
-        top_left, bottom_right, delta_theta, stage_boxes = progressive_template_matching(prev_full_img,old_cropped_image,image,prev_roi,prev_rot_deg,section_number,logger)
+        top_left, bottom_right, delta_theta, stage_boxes, good_match = progressive_template_matching(
+            prev_full_img, old_cropped_image, current_full_img, prev_roi, prev_rot_deg, section_number, logger
+        )
     else:
-        top_left, bottom_right, delta_theta = template_matching(old_cropped_image, image, prev_roi, section_number, logger)
-
+        top_left, bottom_right, delta_theta, good_match = template_matching(
+            old_cropped_image, current_full_img, prev_roi, section_number, logger
+        )
 
     if top_left is None or bottom_right is None:
-        # error in stitching
-        return []
+        return None
 
-    top_left, bottom_right = clamp_and_harden(image, top_left, bottom_right, min_px=1.0)
+    top_left, bottom_right = clamp_and_harden(current_full_img, top_left, bottom_right, min_px=1.0)
+    return {
+        "top_left": top_left,
+        "bottom_right": bottom_right,
+        "delta_theta": float(delta_theta),
+        "stage_boxes": stage_boxes,
+        "prev_rot_deg": float(prev_rot_deg),
+        "good_match": bool(good_match),
+    }
+
+
+def process_next_image(image_path, img_name, output_folder, section_number, logger):
+    """
+    Process subsequent images using template matching with fallback lookback.
+    Returns (jsons, matched_ok).
+    """
+    npz_files = sorted([f for f in os.listdir(output_folder) if f.startswith('metadata_') and f.endswith('.npz')])
+    if not npz_files:
+        logger.log("No previous metadata found.", level="WARN")
+        return [], False
+
+    image = cv2.imread(str(image_path))  # current full image
+    if image is None:
+        logger.log(f"Could not read current image '{image_path}'.", level="WARN")
+        return [], False
+
+    max_lookback = max(0, int(UI_PARAMS.get("max_lookback_sections", 3)))
+
+    # Try newest first, then older templates up to lookback limit.
+    candidates = [npz_files[-1]]
+    older = list(reversed(npz_files[:-1]))
+    candidates.extend(older[:max_lookback])
+
+    selected = None
+    for idx, meta_name in enumerate(candidates):
+        full_path = os.path.join(output_folder, meta_name)
+        logger.log(f"Match attempt {idx + 1}/{len(candidates)} using {meta_name}", level="INFO")
+        result = _match_current_from_metadata(full_path, image, section_number, logger)
+        if result is None:
+            continue
+        if result["good_match"]:
+            selected = result
+            logger.log(f"Accepted match from {meta_name}.", level="INFO")
+            break
+        logger.log(f"Rejected match from {meta_name}: good_match=False.", level="WARN")
+
+    if selected is None:
+        logger.log("All lookback match attempts failed.", level="WARN")
+        return [], False
+
+    top_left = selected["top_left"]
+    bottom_right = selected["bottom_right"]
+    delta_theta = selected["delta_theta"]
+    stage_boxes = selected["stage_boxes"]
+    prev_rot_deg = selected["prev_rot_deg"]
 
     logger.log("Drawing Image with Matched Box.", level="INFO")
     new_rot_deg = (delta_theta) % 360.0
@@ -1753,6 +1881,9 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
 
     # --- Now safe to crop with rotation (uses REPLICATE border) ---
     cropped_image = crop_rotated_from_yup(image, top_left, bottom_right, new_rot_deg, logger=logger)
+    if cropped_image is None:
+        logger.log("Failed to crop matched ROI.", level="WARN")
+        return [], False
     draw_overlay(cropped_image, f"Cropped Image for {img_name}", logger=logger)
 
     # clamping done, closest valid point is redundant
@@ -1790,7 +1921,7 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
     for item in jsons:
         rot, top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
 
-    return jsons
+    return jsons, True
 
 
 def dir_size(path):
@@ -1910,6 +2041,31 @@ def _parse_stage_position_m(term: str):
     except Exception:
         return None
 
+
+def handle_matching_failure_response(logger):
+    """
+    Decide whether to skip section (Finish) or stop run (Fail + beam off)
+    based on consecutive mismatch attempts and MAX_SKIP_SECTIONS.
+    """
+    skip_cnt = read_skip_counter()
+    max_skip = int(MAX_SKIP_SECTIONS)
+
+    # max_skip <= 0 means no skipping allowed -> fail immediately.
+    if max_skip <= 0 or skip_cnt >= max_skip:
+        logger.log(
+            f"Skip limit reached (counter={skip_cnt}, max={max_skip}). Sending Fail + beam off.",
+            level="ERROR"
+        )
+        write_shutdown_pending(True)
+        return build_fail_beam_off_response()
+
+    write_skip_counter(skip_cnt + 1)
+    logger.log(
+        f"Skipping current section due to mismatch (counter={skip_cnt + 1}/{max_skip}).",
+        level="WARN"
+    )
+    return build_finish_response()
+
 def main():
     # Read command-line arguments
     image_id = sys.argv[1]  # First argument after script name
@@ -1934,6 +2090,10 @@ def main():
     matches_folder = f"{BASE}\\match_images"
     global stig_counter_path 
     stig_counter_path = f"{BASE}\\stig_counter.txt"
+    global skip_counter_path
+    skip_counter_path = f"{BASE}\\skip_counter.txt"
+    global shutdown_pending_path
+    shutdown_pending_path = f"{BASE}\\shutdown_pending.txt"
 
 
     logger = Logger(file_name="logs.txt", log_dir= log_output_file)
@@ -1955,6 +2115,7 @@ def main():
     global FEATURE_DETECTOR
     global STIG_EVERY_N, MAX_ATTEMPTS_STIG, RANGE_STIG, STEP_SIZE_STIG
     global MAX_ATTEMPTS, HALF_RANGE_VAL, STEP_SIZE
+    global MAX_LOOKBACK_SECTIONS, MAX_SKIP_SECTIONS
     FEATURE_DETECTOR = params.get("feature_detector", "FAST_BRIEF")
 
     # Map UI param names to your internal variable names:
@@ -1981,6 +2142,16 @@ def main():
     MAX_ATTEMPTS_STIG = int(params.get("as_max_attempts", 2))
     RANGE_STIG        = float(params.get("as_convergence", 1e-6))  # meters
     STEP_SIZE_STIG    = float(params.get("as_step", 1e-6))         # meters
+    MAX_LOOKBACK_SECTIONS = int(params.get("max_lookback_sections", 3))
+    MAX_SKIP_SECTIONS = int(params.get("max_skip_sections", 3))
+
+    # If we previously issued Fail + beam off, the next callback returns a terminal success notice.
+    if read_shutdown_pending():
+        logger.log("Shutdown pending flag detected. Returning terminal Success response.", level="INFO")
+        print(json.dumps(build_success_no_action_response(), indent=4))
+        write_shutdown_pending(False)
+        write_skip_counter(0)
+        return
 
     if previous_state == "MoveStageXy":
         # First iteration: Move stage and request an overview image
@@ -2023,14 +2194,25 @@ def main():
             # print("Processing first image...")
             if dir_size(output_folder) == 0:
                 jsons_geo = process_first_image(os.path.join(overview_folder, overview_images_list[0]), overview_images_list[0], output_folder, section_number, logger)
-                fjson = cordConversion_normalized_to_real(jsons_geo, FOVO)
-                # print(json.dumps(fjson, indent=4))
+                matched_ok = True
             else:
                 # TODO: make sure this actually points to the correct image
                 overview_images_list = overview_images_list[1:]  # Skip the first file
-                jsons_geo = process_next_image(os.path.join(overview_folder, overview_images_list[-1]), overview_images_list[-1], output_folder, section_number, logger)
-                fjson = cordConversion_normalized_to_real(jsons_geo, FOVO)
-                # print(json.dumps(fjson, indent=4))
+                jsons_geo, matched_ok = process_next_image(
+                    os.path.join(overview_folder, overview_images_list[-1]),
+                    overview_images_list[-1],
+                    output_folder,
+                    section_number,
+                    logger
+                )
+
+            if not matched_ok:
+                response = handle_matching_failure_response(logger)
+                print(json.dumps(response, indent=4))
+                return
+
+            write_skip_counter(0)
+            fjson = cordConversion_normalized_to_real(jsons_geo, FOVO)
             print(json.dumps(fjson, indent=4))
 
         elif previous_state == "AutoStig":
@@ -2047,14 +2229,21 @@ def main():
                     os.path.join(overview_folder, overview_images_list[0]),
                     overview_images_list[0], output_folder, section_number, logger
                 )
-                fjson = cordConversion_normalized_to_real(jsons_geo, FOVO)
+                matched_ok = True
             else:
                 _ = overview_images_list[1:]
-                jsons_geo = process_next_image(
+                jsons_geo, matched_ok = process_next_image(
                     os.path.join(overview_folder, overview_images_list[-1]),
                     overview_images_list[-1], output_folder, section_number, logger
                 )
-                fjson = cordConversion_normalized_to_real(jsons_geo, FOVO)
+
+            if not matched_ok:
+                response = handle_matching_failure_response(logger)
+                print(json.dumps(response, indent=4))
+                return
+
+            write_skip_counter(0)
+            fjson = cordConversion_normalized_to_real(jsons_geo, FOVO)
 
             print(json.dumps(fjson, indent=4))
 
@@ -2067,14 +2256,7 @@ def main():
             good_image_flag = handle_QA(imagei, section_number, logger)
             if good_image_flag:
                 logger.log("Allgood.")
-                response = {
-                    "Status": {
-                        "Command": "Finish",
-                        "Messages": [
-                            "All good"
-                        ]
-                    }
-                }
+                response = build_finish_response()
 
                 cnt = read_stig_counter()
                 write_stig_counter(cnt + 1)
