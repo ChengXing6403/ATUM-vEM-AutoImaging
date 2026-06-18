@@ -40,6 +40,8 @@ colours = [
 ]
 
 BUFFER4WIDTHHEIGTPERCENTAGE = 0.2
+MOSAIC_ENABLED = False
+PRE_OVERVIEW_STAGE_TEST_MOVE_UM = 100.0
 
 # Microscope Communication
 
@@ -169,6 +171,72 @@ def write_shutdown_pending(v: bool):
         pass
 
 
+def read_last_stage_position_m():
+    """
+    Returns (x_m, y_m) from the last persisted stage position, or (None, None).
+    """
+    try:
+        with open(stage_position_path, "r") as f:
+            obj = json.load(f)
+        return float(obj.get("x_m")), float(obj.get("y_m"))
+    except Exception:
+        return None, None
+
+
+def write_last_stage_position_m(x_m, y_m):
+    try:
+        with open(stage_position_path, "w") as f:
+            json.dump({"x_m": float(x_m), "y_m": float(y_m)}, f, indent=2)
+    except Exception:
+        pass
+
+
+def read_tile_state():
+    try:
+        with open(tile_state_path, "r") as f:
+            obj = json.load(f)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+    return {"active": False}
+
+
+def write_tile_state(state_obj):
+    try:
+        with open(tile_state_path, "w") as f:
+            json.dump(state_obj, f, indent=2)
+    except Exception:
+        pass
+
+
+def clear_tile_state():
+    write_tile_state({"active": False})
+
+
+def read_pre_overview_reposition_state():
+    try:
+        with open(pre_overview_reposition_state_path, "r") as f:
+            obj = json.load(f)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+    return {"active": False}
+
+
+def write_pre_overview_reposition_state(state_obj):
+    try:
+        with open(pre_overview_reposition_state_path, "w") as f:
+            json.dump(state_obj, f, indent=2)
+    except Exception:
+        pass
+
+
+def clear_pre_overview_reposition_state():
+    write_pre_overview_reposition_state({"active": False})
+
+
 def build_finish_response():
     return {
         "Status": {
@@ -247,6 +315,8 @@ def load_params_from_ui_format(params_path):
         "as_step": 1e-6,
         "max_lookback_sections": 3,
         "max_skip_sections": 3,
+        "mosaic_split_x": 0,
+        "mosaic_split_y": 0,
         "remove_scale_shear": False
     }
 
@@ -1164,6 +1234,348 @@ def cordConversion_normalized_to_pixel(image, item):
     return rot, aabb_tl, aabb_br
 
 
+def build_mosaic_tiles_real(cx, cy, w, h, rot_deg, split_x, split_y, logger=None):
+    """
+    Build mosaic tiles from a base rectangle in real units (um).
+    - split_x = 0 => 1 column, split_x = 2 => 3 columns
+    - split_y = 0 => 1 row,    split_y = 2 => 3 rows
+    Overlap rule:
+      overlap = 0.1 * base ROI width, used for X and Y directions.
+    Returns list of tuples: (tile_cx, tile_cy, tile_w, tile_h, tile_rot_deg)
+    """
+    cols = max(1, int(split_x) + 1)
+    rows = max(1, int(split_y) + 1)
+
+    w = float(w)
+    h = float(h)
+    if w <= 0 or h <= 0:
+        return [(cx, cy, w, h, rot_deg)]
+
+    overlap = max(0.0, 0.1 * w)
+    ox = overlap if cols > 1 else 0.0
+    oy = overlap if rows > 1 else 0.0
+
+    # Keep Y step valid even when ROI is short.
+    if oy >= h:
+        oy = max(0.0, 0.9 * h)
+        if logger:
+            logger.log(
+                f"Mosaic Y overlap clamped to {oy:.4f} um (base overlap exceeded ROI height).",
+                level="WARN"
+            )
+
+    tile_w = w if cols == 1 else (w + (cols - 1) * ox) / cols
+    tile_h = h if rows == 1 else (h + (rows - 1) * oy) / rows
+    step_x = 0.0 if cols == 1 else (tile_w - ox)
+    step_y = 0.0 if rows == 1 else (tile_h - oy)
+
+    theta = np.deg2rad(float(rot_deg))
+    c, s = np.cos(theta), np.sin(theta)
+
+    x0 = -0.5 * w + 0.5 * tile_w
+    y0 =  0.5 * h - 0.5 * tile_h
+
+    tiles = []
+    for r in range(rows):
+        ly = y0 - r * step_y
+        for col in range(cols):
+            lx = x0 + col * step_x
+            # Rotate local tile-center offsets by ROI rotation.
+            gx = cx + (lx * c - ly * s)
+            gy = cy + (lx * s + ly * c)
+            tiles.append((gx, gy, tile_w, tile_h, float(rot_deg)))
+
+    if logger:
+        logger.log(
+            f"Mosaic enabled: split_x={split_x}, split_y={split_y}, cols={cols}, rows={rows}, tiles={len(tiles)}",
+            level="INFO"
+        )
+    return tiles
+
+
+def extract_real_rectangles_from_normalized(jsons_geo):
+    """
+    Convert normalized rectangles to real-units rectangles using FOVO.
+    Returns list of tuples: (cx_um, cy_um, w_um, h_um, rot_deg).
+    """
+    out = []
+    for item in jsons_geo:
+        if "Rectangle" not in item:
+            continue
+        rect = item["Rectangle"]
+        try:
+            offset_x = float(rect["Offset"]["X"]["Value"])
+            offset_y = float(rect["Offset"]["Y"]["Value"])
+            width_v = float(rect["Width"]["Value"])
+            height_v = float(rect["Height"]["Value"])
+            rot_v = float(rect["Rotation"]["Value"])
+        except Exception:
+            continue
+
+        out.append((
+            offset_x * FOVO,
+            offset_y * FOVO,
+            width_v * FOVO,
+            height_v * FOVO,
+            rot_v
+        ))
+    return out
+
+
+def build_reposition_json(stage_x_m, stage_y_m, reposition_fov_um=30.0):
+    """
+    Stage move command for Fibics reposition.
+    NOTE: schema may be finalized by Fibics; this follows current expected shape.
+    """
+    return {
+        "Status": {
+            "Command": "Continue"
+        },
+        "Reposition": {
+            "FOV": {
+                "Unit": "um",
+                "Value": float(reposition_fov_um)
+            },
+            "Position": {
+                "X": {
+                    "Unit": "m",
+                    "Value": float(stage_x_m)
+                },
+                "Y": {
+                    "Unit": "m",
+                    "Value": float(stage_y_m)
+                }
+            }
+        }
+    }
+
+
+def build_pre_overview_left_reposition(logger, base_x_m, base_y_m):
+    """
+    Test hook: before the normal overview image, move the stage left by a fixed
+    offset using Fibics Reposition JSON. The next callback resumes overview.
+    """
+    if base_x_m is None or base_y_m is None:
+        logger.log(
+            "Pre-overview reposition skipped because no current stage position was available.",
+            level="WARN"
+        )
+        clear_pre_overview_reposition_state()
+        return None
+
+    target_x_m = base_x_m - (float(PRE_OVERVIEW_STAGE_TEST_MOVE_UM) * 1e-6)
+    target_y_m = base_y_m
+    write_pre_overview_reposition_state({
+        "active": True,
+        "phase": "move_requested",
+        "base_stage_x_m": float(base_x_m),
+        "base_stage_y_m": float(base_y_m),
+        "target_stage_x_m": float(target_x_m),
+        "target_stage_y_m": float(target_y_m),
+        "left_move_um": float(PRE_OVERVIEW_STAGE_TEST_MOVE_UM),
+        "created": datetime.now().isoformat()
+    })
+    logger.log(
+        f"Pre-overview test reposition: moving left {PRE_OVERVIEW_STAGE_TEST_MOVE_UM} um "
+        f"to X={target_x_m} m, Y={target_y_m} m",
+        level="INFO"
+    )
+    return build_reposition_json(target_x_m, target_y_m)
+
+
+def handle_pre_overview_reposition_callback(logger):
+    state = read_pre_overview_reposition_state()
+    if not bool(state.get("active", False)):
+        return False
+    if state.get("phase") != "move_requested":
+        return False
+
+    state["phase"] = "overview_requested"
+    state["overview_requested_at"] = datetime.now().isoformat()
+    write_pre_overview_reposition_state(state)
+    logger.log("Pre-overview reposition completed; requesting normal overview image.", level="INFO")
+    handle_first_iteration(logger)
+    return True
+
+
+def handle_pre_overview_grabimage_callback(logger):
+    state = read_pre_overview_reposition_state()
+    if not bool(state.get("active", False)):
+        return False
+    if state.get("phase") != "overview_requested":
+        return False
+
+    clear_pre_overview_reposition_state()
+    logger.log("Overview image acquired after test reposition; issuing autofocus JSON.", level="INFO")
+    RUN_AF_JSON = generate_run_af_json()
+    print(json.dumps(RUN_AF_JSON, indent=4))
+    return True
+
+
+def build_centered_tile_roi_json(tile):
+    """
+    Build one ROI imaging command where microscope is already centered on tile.
+    Geometry is centered at (0,0) with tile dimensions/rotation.
+    """
+    tile_w = float(tile["tile_w_um"])
+    tile_h = float(tile["tile_h_um"])
+    tile_rot = float(tile["tile_rot_deg"])
+
+    af_off = bool(UI_PARAMS.get("af_off_area", False))
+    shiftx = (2.0 * tile_w) if af_off else 0.0
+    shifty = 0.0
+
+    return {
+        "Status": {
+            "Command": "Continue"
+        },
+        "StackImage": {
+            "StackName": "ROI",
+            "Settings": {
+                "BeamTuningSettings": {
+                    "AfasMode": "FocusAndStig",
+                    "AfasSearch": "Fine",
+                    "CoarseTargetArea": {
+                        "Rectangle": {
+                            "Offset": {
+                                "X": {"Unit": "um", "Value": shiftx},
+                                "Y": {"Unit": "um", "Value": shifty}
+                            },
+                            "Width": {"Unit": "um", "Value": tile_w},
+                            "Height": {"Unit": "um", "Value": tile_h},
+                            "Rotation": {"Unit": "deg", "Value": tile_rot}
+                        }
+                    },
+                    "FineTargetArea": {
+                        "Rectangle": {
+                            "Offset": {
+                                "X": {"Unit": "um", "Value": shiftx},
+                                "Y": {"Unit": "um", "Value": shifty}
+                            },
+                            "Width": {"Unit": "um", "Value": tile_w},
+                            "Height": {"Unit": "um", "Value": tile_h},
+                            "Rotation": {"Unit": "deg", "Value": tile_rot}
+                        }
+                    }
+                },
+                "Image": {
+                    "Beam": {
+                        "Name": "SEM",
+                        "Fov": {"Value": FOVR, "Unit": "um"},
+                        "ScanRotation": {"Value": 0, "Unit": "deg"}
+                    },
+                    "Geometries": [
+                        {
+                            "Rectangle": {
+                                "Offset": {
+                                    "X": {"Unit": "um", "Value": 0.0},
+                                    "Y": {"Unit": "um", "Value": 0.0}
+                                },
+                                "Width": {"Unit": "um", "Value": tile_w},
+                                "Height": {"Unit": "um", "Value": tile_h},
+                                "Rotation": {"Unit": "deg", "Value": tile_rot}
+                            }
+                        }
+                    ],
+                    "Protocol": {
+                        "Id": "",
+                        "SimpleImagingContext": {
+                            "Dwell": {"Unit": "us", "Value": DWELLR},
+                            "PixelCount": PIXELCR
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+
+def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_folder):
+    """
+    If mosaic produces multiple tiles, initialize persistent tile loop and return
+    first reposition command; otherwise returns None.
+    """
+    if not MOSAIC_ENABLED:
+        return None
+
+    split_x = max(0, int(UI_PARAMS.get("mosaic_split_x", 0)))
+    split_y = max(0, int(UI_PARAMS.get("mosaic_split_y", 0)))
+
+    rects = extract_real_rectangles_from_normalized(jsons_geo)
+    if not rects:
+        return None
+
+    all_tiles = []
+    for cx_um, cy_um, w_um, h_um, rot_deg in rects:
+        tiles = build_mosaic_tiles_real(cx_um, cy_um, w_um, h_um, rot_deg, split_x, split_y, logger=logger)
+        for t in tiles:
+            all_tiles.append(t)
+
+    if len(all_tiles) <= 1:
+        return None
+
+    base_x_m, base_y_m = read_last_stage_position_m()
+    if base_x_m is None or base_y_m is None:
+        logger.log(
+            "No persisted stage position found; cannot initialize per-tile reposition loop safely.",
+            level="ERROR"
+        )
+        return None
+
+    tiles_payload = []
+    for idx, (tile_cx_um, tile_cy_um, tile_w_um, tile_h_um, tile_rot_deg) in enumerate(all_tiles):
+        sx_m = base_x_m + (tile_cx_um * 1e-6)
+        sy_m = base_y_m + (tile_cy_um * 1e-6)
+        tiles_payload.append({
+            "tile_index": idx,
+            "tile_cx_um": float(tile_cx_um),
+            "tile_cy_um": float(tile_cy_um),
+            "tile_w_um": float(tile_w_um),
+            "tile_h_um": float(tile_h_um),
+            "tile_rot_deg": float(tile_rot_deg),
+            "stage_x_m": float(sx_m),
+            "stage_y_m": float(sy_m)
+        })
+
+    sec_dir = os.path.join(aq_output_folder, f"section_{int(section_number):05d}")
+    os.makedirs(sec_dir, exist_ok=True)
+    manifest_path = os.path.join(sec_dir, "tile_manifest.json")
+    try:
+        with open(manifest_path, "w") as f:
+            json.dump({
+                "section_number": int(section_number),
+                "created": datetime.now().isoformat(),
+                "split_x": split_x,
+                "split_y": split_y,
+                "tile_count": len(tiles_payload),
+                "base_stage_x_m": base_x_m,
+                "base_stage_y_m": base_y_m,
+                "tiles": tiles_payload
+            }, f, indent=2)
+    except Exception as e:
+        logger.log(f"Could not write tile manifest: {e}", level="WARN")
+
+    state = {
+        "active": True,
+        "section_number": int(section_number),
+        "phase": "await_move",
+        "tile_index": 0,
+        "tile_count": len(tiles_payload),
+        "tiles": tiles_payload,
+        "section_output_dir": sec_dir,
+        "created": datetime.now().isoformat()
+    }
+    write_tile_state(state)
+
+    first = tiles_payload[0]
+    logger.log(
+        f"Initialized tile loop for section {section_number} with {len(tiles_payload)} tiles. "
+        f"First stage move -> X={first['stage_x_m']} m, Y={first['stage_y_m']} m",
+        level="INFO"
+    )
+    return build_reposition_json(first["stage_x_m"], first["stage_y_m"])
+
+
 def cordConversion_normalized_to_real(jsons_geo, fov_real):
     """
     Converts normalized rectangle coordinates into real-world units and formats them into complete strucutre.
@@ -1199,8 +1611,13 @@ def cordConversion_normalized_to_real(jsons_geo, fov_real):
             }
         }
     }
-    real_x = real_y = real_w = real_h = 0.0
-    real_rot = 0.0
+    af_base = None
+    if MOSAIC_ENABLED:
+        split_x = max(0, int(UI_PARAMS.get("mosaic_split_x", 0)))
+        split_y = max(0, int(UI_PARAMS.get("mosaic_split_y", 0)))
+    else:
+        split_x = 0
+        split_y = 0
 
     for item in jsons_geo:
         if 'Rectangle' not in item:
@@ -1222,45 +1639,55 @@ def cordConversion_normalized_to_real(jsons_geo, fov_real):
         real_h = height_val * FOVO
         real_rot = rotation_deg
 
-        # Define the polygon
-        rectangle = {
-                "Rectangle": {
-                    "Offset": {
-                        "X": {"Unit": "um", "Value": real_x},
-                        "Y": {"Unit": "um", "Value": real_y}
-                    },
-                    "Width": {"Unit": "um", "Value": real_w},
-                    "Height": {"Unit": "um", "Value": real_h},
-                    "Rotation": {"Unit": "deg", "Value": real_rot}
-                }
-            }
+        if af_base is None:
+            af_base = (real_x, real_y, real_w, real_h, real_rot)
 
-        # Append to geometries list
-        real_coordinates["StackImage"]["Settings"]["Image"]["Geometries"].append(rectangle)
+        # Build a single rectangle or mosaic grid.
+        tiles = build_mosaic_tiles_real(real_x, real_y, real_w, real_h, real_rot, split_x, split_y)
+        for tile_x, tile_y, tile_w, tile_h, tile_rot in tiles:
+            rectangle = {
+                    "Rectangle": {
+                        "Offset": {
+                            "X": {"Unit": "um", "Value": tile_x},
+                            "Y": {"Unit": "um", "Value": tile_y}
+                        },
+                        "Width": {"Unit": "um", "Value": tile_w},
+                        "Height": {"Unit": "um", "Value": tile_h},
+                        "Rotation": {"Unit": "deg", "Value": tile_rot}
+                    }
+                }
+
+            # Append to geometries list
+            real_coordinates["StackImage"]["Settings"]["Image"]["Geometries"].append(rectangle)
+
+    if af_base is None:
+        return None, None
+
+    af_x, af_y, af_w, af_h, af_rot = af_base
 
     af_off = bool(UI_PARAMS.get("af_off_area", False))
-    shiftx = (2.0 * real_w) if af_off else 0.0
+    shiftx = (2.0 * af_w) if af_off else 0.0
     shifty = 0
 
     # Set regions for autofunctions to run, where we shift by this value.
     real_coordinates["StackImage"]["Settings"]["BeamTuningSettings"]["CoarseTargetArea"]["Rectangle"] = {
         "Offset": {
-            "X": {"Unit": "um", "Value": real_x + shiftx},
-            "Y": {"Unit": "um", "Value": real_y + shifty}
+            "X": {"Unit": "um", "Value": af_x + shiftx},
+            "Y": {"Unit": "um", "Value": af_y + shifty}
         },
-        "Width": {"Unit": "um", "Value": real_w},
-        "Height": {"Unit": "um", "Value": real_h},
-        "Rotation": {"Unit": "deg", "Value": real_rot}
+        "Width": {"Unit": "um", "Value": af_w},
+        "Height": {"Unit": "um", "Value": af_h},
+        "Rotation": {"Unit": "deg", "Value": af_rot}
     }
 
     real_coordinates["StackImage"]["Settings"]["BeamTuningSettings"]["FineTargetArea"]["Rectangle"] = {
         "Offset": {
-            "X": {"Unit": "um", "Value": real_x + shiftx},
-            "Y": {"Unit": "um", "Value": real_y + shifty}
+            "X": {"Unit": "um", "Value": af_x + shiftx},
+            "Y": {"Unit": "um", "Value": af_y + shifty}
         },
-        "Width": {"Unit": "um", "Value": real_w},
-        "Height": {"Unit": "um", "Value": real_h},
-        "Rotation": {"Unit": "deg", "Value": real_rot}
+        "Width": {"Unit": "um", "Value": af_w},
+        "Height": {"Unit": "um", "Value": af_h},
+        "Rotation": {"Unit": "deg", "Value": af_rot}
     }
 
 
@@ -2066,6 +2493,120 @@ def handle_matching_failure_response(logger):
     )
     return build_finish_response()
 
+
+def fetch_image_array_from_dms(image_id, logger):
+    """
+    Fetch image by DMS id and return as numpy array in HxWx1 layout.
+    Returns None on failure.
+    """
+    if image_id == "":
+        return None
+    img = get_image_from_DMS(image_id, logger)
+    if img is None or img == []:
+        return None
+    try:
+        imageii = np.array(img)
+        return imageii.reshape(imageii.shape[1], imageii.shape[0], -1)
+    except Exception:
+        return None
+
+
+def handle_active_tile_loop(previous_state, image_id, iteration, logger, output_folder, aq_output_folder):
+    """
+    Handle per-tile state machine when active:
+      await_move  -> (MoveStageXy/Reposition callback) -> send centered tile image command
+      await_image -> (GrabImage callback) -> save tile image; next move or section-finish
+    Returns response dict if handled, else None.
+    """
+    state = read_tile_state()
+    if not bool(state.get("active", False)):
+        return None
+
+    section_number = int(state.get("section_number", 0))
+    tile_index = int(state.get("tile_index", 0))
+    tiles = state.get("tiles", [])
+    tile_count = int(state.get("tile_count", len(tiles)))
+    phase = state.get("phase", "")
+
+    if tile_index < 0 or tile_index >= len(tiles):
+        logger.log("Tile state invalid index; clearing tile state.", level="ERROR")
+        clear_tile_state()
+        return build_fail_beam_off_response()
+
+    if previous_state in ("MoveStageXy", "Reposition"):
+        if phase != "await_move":
+            logger.log(
+                f"Tile loop saw state={previous_state} while phase={phase}; waiting for expected callback.",
+                level="WARN"
+            )
+            return None
+
+        tile = tiles[tile_index]
+        state["phase"] = "await_image"
+        write_tile_state(state)
+        logger.log(
+            f"Tile {tile_index + 1}/{tile_count}: sending centered ROI imaging command.",
+            level="INFO"
+        )
+        return build_centered_tile_roi_json(tile)
+
+    if previous_state == "GrabImage":
+        if phase != "await_image":
+            logger.log(
+                f"Tile loop saw GrabImage while phase={phase}; waiting for expected callback.",
+                level="WARN"
+            )
+            return None
+
+        imagei = fetch_image_array_from_dms(image_id, logger)
+        sec_dir = state.get("section_output_dir", os.path.join(aq_output_folder, f"section_{section_number:05d}"))
+        os.makedirs(sec_dir, exist_ok=True)
+
+        if imagei is not None:
+            tile_path = os.path.join(sec_dir, f"tile_{tile_index + 1:03d}.tif")
+            cv2.imwrite(tile_path, imagei)
+            logger.log(f"Saved tile image: {tile_path}", level="INFO")
+        else:
+            logger.log("Tile image fetch failed; continuing tile state machine.", level="WARN")
+
+        # Next tile move
+        if tile_index + 1 < len(tiles):
+            state["tile_index"] = tile_index + 1
+            state["phase"] = "await_move"
+            write_tile_state(state)
+            nt = tiles[state["tile_index"]]
+            logger.log(
+                f"Tile {state['tile_index'] + 1}/{tile_count}: moving to stage X={nt['stage_x_m']} m, Y={nt['stage_y_m']} m",
+                level="INFO"
+            )
+            return build_reposition_json(nt["stage_x_m"], nt["stage_y_m"])
+
+        # Last tile completed: run QA once and finish section.
+        clear_tile_state()
+        if imagei is None:
+            logger.log("Final tile image unavailable; marking section Finish by default.", level="WARN")
+            response = build_finish_response()
+            return response
+
+        good_image_flag = handle_QA(imagei, section_number, logger)
+        if good_image_flag:
+            logger.log("All tiles done; section QA passed.", level="INFO")
+            cnt = read_stig_counter()
+            write_stig_counter(cnt + 1)
+            write_skip_counter(0)
+            return build_finish_response()
+
+        logger.log("All tiles done; section QA failed.", level="WARN")
+        npz_files = sorted([f for f in os.listdir(output_folder) if f.startswith('metadata_') and f.endswith('.npz')])
+        if not npz_files:
+            return build_fail_beam_off_response()
+        prev_metadata_file = npz_files[-1]
+        full_path = os.path.join(output_folder, prev_metadata_file)
+        _, _, _, prev_jsons = load_features(full_path)
+        return cordConversion_normalized_to_real(prev_jsons, FOVO)
+
+    return None
+
 def main():
     # Read command-line arguments
     image_id = sys.argv[1]  # First argument after script name
@@ -2082,6 +2623,7 @@ def main():
         current_stage_y_m = _parse_stage_position_m(_safe_argv_term(sys.argv, 20, ""))
 
     BASE = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement"
+    os.makedirs(BASE, exist_ok=True)
     overview_folder = f"{BASE}\\overview_images"
     output_folder = f"{BASE}\\templates_and_metadata"
     AQoutput_folder = f"{BASE}\\Aquired_ROI"
@@ -2094,6 +2636,12 @@ def main():
     skip_counter_path = f"{BASE}\\skip_counter.txt"
     global shutdown_pending_path
     shutdown_pending_path = f"{BASE}\\shutdown_pending.txt"
+    global stage_position_path
+    stage_position_path = f"{BASE}\\last_stage_position.json"
+    global tile_state_path
+    tile_state_path = f"{BASE}\\tile_state.json"
+    global pre_overview_reposition_state_path
+    pre_overview_reposition_state_path = f"{BASE}\\pre_overview_reposition_state.json"
 
 
     logger = Logger(file_name="logs.txt", log_dir= log_output_file)
@@ -2103,6 +2651,8 @@ def main():
     logger.log(f"Parsed previous_state='{previous_state}', state_status='{state_status}'")
     if current_stage_x_m is not None or current_stage_y_m is not None:
         logger.log(f"Parsed stage position (m): X={current_stage_x_m}, Y={current_stage_y_m}")
+    if current_stage_x_m is not None and current_stage_y_m is not None:
+        write_last_stage_position_m(current_stage_x_m, current_stage_y_m)
 
     
     params_path = os.path.join(BASE, "params.json")
@@ -2151,27 +2701,60 @@ def main():
         print(json.dumps(build_success_no_action_response(), indent=4))
         write_shutdown_pending(False)
         write_skip_counter(0)
+        clear_tile_state()
+        clear_pre_overview_reposition_state()
         return
 
+    if not MOSAIC_ENABLED:
+        clear_tile_state()
+    else:
+        # If a per-tile mosaic sequence is active, handle it before normal section state logic.
+        tile_response = handle_active_tile_loop(
+            previous_state=previous_state,
+            image_id=image_id,
+            iteration=iteration,
+            logger=logger,
+            output_folder=output_folder,
+            aq_output_folder=AQoutput_folder
+        )
+        if tile_response is not None:
+            print(json.dumps(tile_response, indent=4))
+            return
+
     if previous_state == "MoveStageXy":
-        # First iteration: Move stage and request an overview image
+        # Test hook: add one explicit stage reposition before the normal overview image.
+        reposition_response = build_pre_overview_left_reposition(
+            logger,
+            current_stage_x_m,
+            current_stage_y_m
+        )
+        if reposition_response is not None:
+            print(json.dumps(reposition_response, indent=4))
+            return
+
+        # If no stage position was available for the test move, keep the normal flow alive.
         handle_first_iteration(logger)
+    elif previous_state == "Reposition" and handle_pre_overview_reposition_callback(logger):
+        return
     else:
         if not image_id == "":
-            img = get_image_from_DMS(image_id, logger)
-            imageii = np.array(img)
-            imagei = imageii.reshape(imageii.shape[1], imageii.shape[0], -1)
-
+            imagei = fetch_image_array_from_dms(image_id, logger)
             os.makedirs(overview_folder, exist_ok=True)
             os.makedirs(AQoutput_folder, exist_ok=True)
             os.makedirs(output_folder, exist_ok=True)
             os.makedirs(bboxes_folder, exist_ok=True)
             os.makedirs(matches_folder, exist_ok=True)
+            if imagei is None:
+                logger.log("Image fetch failed for provided image ID.", level="ERROR")
+                return
         else:
             logger.log("No image ID provided.")
 
         section_number = (dir_size(output_folder) // 2) + 1
         logger.log(f"FOVO={FOVO} um, FOVR={FOVR} um, PIXELCO={PIXELCO}, PIXELCR={PIXELCR}, DWELLO={DWELLO}, DWELLR={DWELLR}")
+        if previous_state == "GrabImage" and handle_pre_overview_grabimage_callback(logger):
+            return
+
         if previous_state == "AutoFocus":
             # Second iteration: Analyze overview image and request ROI imaging
 
@@ -2212,6 +2795,16 @@ def main():
                 return
 
             write_skip_counter(0)
+            tile_start_response = maybe_initialize_tile_loop(
+                jsons_geo=jsons_geo,
+                section_number=section_number,
+                logger=logger,
+                aq_output_folder=AQoutput_folder
+            )
+            if tile_start_response is not None:
+                print(json.dumps(tile_start_response, indent=4))
+                return
+
             fjson = cordConversion_normalized_to_real(jsons_geo, FOVO)
             print(json.dumps(fjson, indent=4))
 
@@ -2243,6 +2836,16 @@ def main():
                 return
 
             write_skip_counter(0)
+            tile_start_response = maybe_initialize_tile_loop(
+                jsons_geo=jsons_geo,
+                section_number=section_number,
+                logger=logger,
+                aq_output_folder=AQoutput_folder
+            )
+            if tile_start_response is not None:
+                print(json.dumps(tile_start_response, indent=4))
+                return
+
             fjson = cordConversion_normalized_to_real(jsons_geo, FOVO)
 
             print(json.dumps(fjson, indent=4))

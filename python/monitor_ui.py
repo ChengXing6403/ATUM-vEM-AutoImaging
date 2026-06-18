@@ -18,6 +18,9 @@ autofocus_flag_path = os.path.join(BASE, "autofocus_flag.txt")
 stig_counter_path = os.path.join(BASE, "stig_counter.txt")
 skip_counter_path = os.path.join(BASE, "skip_counter.txt")
 shutdown_pending_path = os.path.join(BASE, "shutdown_pending.txt")
+stage_position_path = os.path.join(BASE, "last_stage_position.json")
+tile_state_path = os.path.join(BASE, "tile_state.json")
+pre_overview_reposition_state_path = os.path.join(BASE, "pre_overview_reposition_state.json")
 
 # --- UI Class ---
 class PersistentMonitorUI:
@@ -101,6 +104,8 @@ class PersistentMonitorUI:
             "as_step": 1e-6,          # meters
             "max_lookback_sections": 3,
             "max_skip_sections": 3,
+            "mosaic_split_x": 0,
+            "mosaic_split_y": 0,
             # AF burn protection (shift AF/AS area)
             "af_off_area": False,
             "translation_rotation_only": False
@@ -177,6 +182,12 @@ class PersistentMonitorUI:
                 f.write("0")
             with open(shutdown_pending_path, "w") as f:
                 f.write("0")
+            with open(tile_state_path, "w") as f:
+                json.dump({"active": False}, f, indent=2)
+            with open(pre_overview_reposition_state_path, "w") as f:
+                json.dump({"active": False}, f, indent=2)
+            if os.path.exists(stage_position_path):
+                os.remove(stage_position_path)
         except Exception as e:
             print(f"Warning: could not reset mismatch state files: {e}")
         messagebox.showinfo("Done", "Data folders cleared (except logs).")
@@ -257,6 +268,20 @@ class PersistentMonitorUI:
         entry_sk.insert(0, str(self.params.get("max_skip_sections", 3)))
         entry_sk.pack(side=tk.RIGHT)
         self.entries["max_skip_sections"] = entry_sk
+
+        row_mx = ttk.Frame(misc_frame); row_mx.pack(fill="x", pady=2)
+        ttk.Label(row_mx, text="Mosaic X split").pack(side=tk.LEFT)
+        entry_mx = ttk.Entry(row_mx, width=8)
+        entry_mx.insert(0, str(self.params.get("mosaic_split_x", 0)))
+        entry_mx.pack(side=tk.RIGHT)
+        self.entries["mosaic_split_x"] = entry_mx
+
+        row_my = ttk.Frame(misc_frame); row_my.pack(fill="x", pady=2)
+        ttk.Label(row_my, text="Mosaic Y split").pack(side=tk.LEFT)
+        entry_my = ttk.Entry(row_my, width=8)
+        entry_my.insert(0, str(self.params.get("mosaic_split_y", 0)))
+        entry_my.pack(side=tk.RIGHT)
+        self.entries["mosaic_split_y"] = entry_my
 
         self.af_off_var.set(self.params.get("af_off_area", False))
         ttk.Checkbutton(misc_frame, text="AF off area (shift AF/AS 2× width right)", variable=self.af_off_var).pack(anchor="w")
