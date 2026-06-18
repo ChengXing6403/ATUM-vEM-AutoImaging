@@ -104,8 +104,8 @@ class PersistentMonitorUI:
             "as_step": 1e-6,          # meters
             "max_lookback_sections": 3,
             "max_skip_sections": 3,
-            "mosaic_split_x": 0,
-            "mosaic_split_y": 0,
+            "mosaic_split_x": 1,
+            "mosaic_split_y": 1,
             # AF burn protection (shift AF/AS area)
             "af_off_area": False,
             "translation_rotation_only": False
@@ -154,7 +154,7 @@ class PersistentMonitorUI:
         folders_to_clear = [overview_folder, acquired_folder, match_folder, bbox_folder, meta_folder]
         for folder in folders_to_clear:
             if os.path.exists(folder):
-                for root, dirs, files in os.walk(folder):
+                for root, dirs, files in os.walk(folder, topdown=False):
                     for file in files:
                         try:
                             os.remove(os.path.join(root, file))

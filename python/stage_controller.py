@@ -40,7 +40,11 @@ colours = [
 ]
 
 BUFFER4WIDTHHEIGTPERCENTAGE = 0.2
-MOSAIC_ENABLED = False
+MOSAIC_ENABLED = True
+DEFAULT_MOSAIC_SPLIT_X = 1
+DEFAULT_MOSAIC_SPLIT_Y = 1
+MOSAIC_FORCE_DEFAULT_GRID = True
+PRE_OVERVIEW_STAGE_TEST_ENABLED = False
 PRE_OVERVIEW_STAGE_TEST_MOVE_UM = 100.0
 
 # Microscope Communication
@@ -315,8 +319,8 @@ def load_params_from_ui_format(params_path):
         "as_step": 1e-6,
         "max_lookback_sections": 3,
         "max_skip_sections": 3,
-        "mosaic_split_x": 0,
-        "mosaic_split_y": 0,
+        "mosaic_split_x": DEFAULT_MOSAIC_SPLIT_X,
+        "mosaic_split_y": DEFAULT_MOSAIC_SPLIT_Y,
         "remove_scale_shear": False
     }
 
@@ -1293,6 +1297,25 @@ def build_mosaic_tiles_real(cx, cy, w, h, rot_deg, split_x, split_y, logger=None
     return tiles
 
 
+def get_mosaic_splits():
+    if not MOSAIC_ENABLED:
+        return 0, 0
+
+    if MOSAIC_FORCE_DEFAULT_GRID:
+        return DEFAULT_MOSAIC_SPLIT_X, DEFAULT_MOSAIC_SPLIT_Y
+
+    split_x = int(UI_PARAMS.get("mosaic_split_x", DEFAULT_MOSAIC_SPLIT_X))
+    split_y = int(UI_PARAMS.get("mosaic_split_y", DEFAULT_MOSAIC_SPLIT_Y))
+
+    # Current rollout is a 2x2 grid. If an old params file still has 0,0,
+    # promote it to the default instead of silently disabling mosaic.
+    if split_x <= 0 and split_y <= 0:
+        split_x = DEFAULT_MOSAIC_SPLIT_X
+        split_y = DEFAULT_MOSAIC_SPLIT_Y
+
+    return max(0, split_x), max(0, split_y)
+
+
 def extract_real_rectangles_from_normalized(jsons_geo):
     """
     Convert normalized rectangles to real-units rectangles using FOVO.
@@ -1500,18 +1523,21 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
     if not MOSAIC_ENABLED:
         return None
 
-    split_x = max(0, int(UI_PARAMS.get("mosaic_split_x", 0)))
-    split_y = max(0, int(UI_PARAMS.get("mosaic_split_y", 0)))
+    split_x, split_y = get_mosaic_splits()
+    cols = split_x + 1
+    rows = split_y + 1
 
     rects = extract_real_rectangles_from_normalized(jsons_geo)
     if not rects:
         return None
 
     all_tiles = []
-    for cx_um, cy_um, w_um, h_um, rot_deg in rects:
+    for roi_index, (cx_um, cy_um, w_um, h_um, rot_deg) in enumerate(rects):
         tiles = build_mosaic_tiles_real(cx_um, cy_um, w_um, h_um, rot_deg, split_x, split_y, logger=logger)
-        for t in tiles:
-            all_tiles.append(t)
+        for local_index, t in enumerate(tiles):
+            row = local_index // cols
+            col = local_index % cols
+            all_tiles.append((roi_index, row, col, t))
 
     if len(all_tiles) <= 1:
         return None
@@ -1522,14 +1548,18 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
             "No persisted stage position found; cannot initialize per-tile reposition loop safely.",
             level="ERROR"
         )
-        return None
+        return build_fail_beam_off_response()
 
     tiles_payload = []
-    for idx, (tile_cx_um, tile_cy_um, tile_w_um, tile_h_um, tile_rot_deg) in enumerate(all_tiles):
+    for idx, (roi_index, row, col, tile) in enumerate(all_tiles):
+        tile_cx_um, tile_cy_um, tile_w_um, tile_h_um, tile_rot_deg = tile
         sx_m = base_x_m + (tile_cx_um * 1e-6)
         sy_m = base_y_m + (tile_cy_um * 1e-6)
         tiles_payload.append({
             "tile_index": idx,
+            "roi_index": int(roi_index),
+            "row": int(row),
+            "col": int(col),
             "tile_cx_um": float(tile_cx_um),
             "tile_cy_um": float(tile_cy_um),
             "tile_w_um": float(tile_w_um),
@@ -1549,7 +1579,10 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
                 "created": datetime.now().isoformat(),
                 "split_x": split_x,
                 "split_y": split_y,
+                "cols": cols,
+                "rows": rows,
                 "tile_count": len(tiles_payload),
+                "expected_pixel_count": int(PIXELCR),
                 "base_stage_x_m": base_x_m,
                 "base_stage_y_m": base_y_m,
                 "tiles": tiles_payload
@@ -1563,8 +1596,12 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
         "phase": "await_move",
         "tile_index": 0,
         "tile_count": len(tiles_payload),
+        "cols": cols,
+        "rows": rows,
+        "expected_pixel_count": int(PIXELCR),
         "tiles": tiles_payload,
         "section_output_dir": sec_dir,
+        "manifest_path": manifest_path,
         "created": datetime.now().isoformat()
     }
     write_tile_state(state)
@@ -1614,12 +1651,8 @@ def cordConversion_normalized_to_real(jsons_geo, fov_real):
         }
     }
     af_base = None
-    if MOSAIC_ENABLED:
-        split_x = max(0, int(UI_PARAMS.get("mosaic_split_x", 0)))
-        split_y = max(0, int(UI_PARAMS.get("mosaic_split_y", 0)))
-    else:
-        split_x = 0
-        split_y = 0
+    split_x = 0
+    split_y = 0
 
     for item in jsons_geo:
         if 'Rectangle' not in item:
@@ -2513,6 +2546,152 @@ def fetch_image_array_from_dms(image_id, logger):
         return None
 
 
+def normalize_image_for_tiff(image):
+    arr = np.asarray(image)
+    if arr.ndim == 3 and arr.shape[2] == 1:
+        arr = arr[:, :, 0]
+    return np.ascontiguousarray(arr)
+
+
+def validate_tile_image_shape(image, expected_pixel_count, logger, tile_label):
+    if image is None or not hasattr(image, "shape") or len(image.shape) < 2:
+        logger.log(f"{tile_label}: invalid tile image array.", level="ERROR")
+        return False
+
+    try:
+        expected = int(expected_pixel_count)
+    except Exception:
+        expected = 0
+
+    if expected <= 0:
+        return True
+
+    h, w = image.shape[:2]
+    if h != expected or w != expected:
+        logger.log(
+            f"{tile_label}: image size {w}x{h} px does not match requested PixelCount {expected}.",
+            level="ERROR"
+        )
+        return False
+
+    return True
+
+
+def tile_filename(tile):
+    roi_index = int(tile.get("roi_index", 0)) + 1
+    row = int(tile.get("row", 0)) + 1
+    col = int(tile.get("col", 0)) + 1
+    tile_index = int(tile.get("tile_index", 0)) + 1
+    return f"tile_{tile_index:03d}_roi{roi_index:02d}_r{row:02d}_c{col:02d}.tif"
+
+
+def persist_tile_manifest(state, logger=None):
+    manifest_path = state.get("manifest_path")
+    if not manifest_path:
+        return
+
+    try:
+        with open(manifest_path, "w") as f:
+            json.dump({
+                "section_number": int(state.get("section_number", 0)),
+                "created": state.get("created"),
+                "updated": datetime.now().isoformat(),
+                "split_x": int(state.get("cols", 1)) - 1,
+                "split_y": int(state.get("rows", 1)) - 1,
+                "cols": int(state.get("cols", 1)),
+                "rows": int(state.get("rows", 1)),
+                "tile_count": int(state.get("tile_count", len(state.get("tiles", [])))),
+                "expected_pixel_count": int(state.get("expected_pixel_count", 0)),
+                "contact_sheet_path": state.get("contact_sheet_path"),
+                "contact_sheet_shape": state.get("contact_sheet_shape"),
+                "tiles": state.get("tiles", [])
+            }, f, indent=2)
+    except Exception as e:
+        if logger:
+            logger.log(f"Could not update tile manifest: {e}", level="WARN")
+
+
+def save_tile_image_and_update_state(state, tile_index, imagei, logger):
+    tiles = state.get("tiles", [])
+    tile = tiles[tile_index]
+    tile_label = f"Tile {tile_index + 1}/{len(tiles)}"
+    expected_pixel_count = int(state.get("expected_pixel_count", PIXELCR))
+
+    image_to_save = normalize_image_for_tiff(imagei)
+    if not validate_tile_image_shape(image_to_save, expected_pixel_count, logger, tile_label):
+        return False
+
+    sec_dir = state.get("section_output_dir")
+    os.makedirs(sec_dir, exist_ok=True)
+    tile_path = os.path.join(sec_dir, tile_filename(tile))
+    if not cv2.imwrite(tile_path, image_to_save):
+        logger.log(f"{tile_label}: failed to save tile image at {tile_path}", level="ERROR")
+        return False
+
+    h, w = image_to_save.shape[:2]
+    tile["image_path"] = tile_path
+    tile["image_shape"] = [int(h), int(w)] if image_to_save.ndim == 2 else [int(h), int(w), int(image_to_save.shape[2])]
+    tile["saved"] = True
+    tile["saved_at"] = datetime.now().isoformat()
+    tiles[tile_index] = tile
+    state["tiles"] = tiles
+    write_tile_state(state)
+    persist_tile_manifest(state, logger)
+    logger.log(f"Saved {tile_label}: {tile_path} ({w}x{h} px)", level="INFO")
+    return True
+
+
+def write_tile_contact_sheet(state, aq_output_folder, logger):
+    tiles = state.get("tiles", [])
+    rows = int(state.get("rows", 1))
+    cols = int(state.get("cols", 1))
+    section_number = int(state.get("section_number", 0))
+    if rows <= 0 or cols <= 0 or len(tiles) == 0:
+        return None
+
+    loaded = []
+    for tile in tiles:
+        image_path = tile.get("image_path")
+        if not image_path or not os.path.exists(image_path):
+            logger.log(f"Cannot build tile contact sheet; missing tile image {image_path}", level="ERROR")
+            return None
+        img = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
+        if img is None:
+            logger.log(f"Cannot build tile contact sheet; failed to read {image_path}", level="ERROR")
+            return None
+        loaded.append((tile, img))
+
+    first_h, first_w = loaded[0][1].shape[:2]
+    if any(img.shape[:2] != (first_h, first_w) for _, img in loaded):
+        logger.log("Cannot build tile contact sheet; tile image sizes differ.", level="ERROR")
+        return None
+
+    sample = loaded[0][1]
+    if sample.ndim == 2:
+        sheet = np.zeros((rows * first_h, cols * first_w), dtype=sample.dtype)
+    else:
+        sheet = np.zeros((rows * first_h, cols * first_w, sample.shape[2]), dtype=sample.dtype)
+
+    for tile, img in loaded:
+        r = int(tile.get("row", 0))
+        c = int(tile.get("col", 0))
+        y0 = r * first_h
+        x0 = c * first_w
+        sheet[y0:y0 + first_h, x0:x0 + first_w] = img
+
+    out_path = os.path.join(aq_output_folder, f"acquired_{section_number}.tif")
+    if not cv2.imwrite(out_path, sheet):
+        logger.log(f"Failed to save tile contact sheet at {out_path}", level="ERROR")
+        return None
+
+    state["contact_sheet_path"] = out_path
+    state["contact_sheet_shape"] = list(sheet.shape)
+    write_tile_state(state)
+    persist_tile_manifest(state, logger)
+    logger.log(f"Saved tile contact sheet: {out_path} ({sheet.shape[1]}x{sheet.shape[0]} px)", level="INFO")
+    return out_path
+
+
 def handle_active_tile_loop(previous_state, image_id, iteration, logger, output_folder, aq_output_folder):
     """
     Handle per-tile state machine when active:
@@ -2561,15 +2740,17 @@ def handle_active_tile_loop(previous_state, image_id, iteration, logger, output_
             return None
 
         imagei = fetch_image_array_from_dms(image_id, logger)
-        sec_dir = state.get("section_output_dir", os.path.join(aq_output_folder, f"section_{section_number:05d}"))
-        os.makedirs(sec_dir, exist_ok=True)
+        if imagei is None:
+            logger.log(f"Tile {tile_index + 1}/{tile_count}: image fetch failed; aborting tile loop.", level="ERROR")
+            clear_tile_state()
+            return build_fail_beam_off_response()
 
-        if imagei is not None:
-            tile_path = os.path.join(sec_dir, f"tile_{tile_index + 1:03d}.tif")
-            cv2.imwrite(tile_path, imagei)
-            logger.log(f"Saved tile image: {tile_path}", level="INFO")
-        else:
-            logger.log("Tile image fetch failed; continuing tile state machine.", level="WARN")
+        if not save_tile_image_and_update_state(state, tile_index, imagei, logger):
+            clear_tile_state()
+            return build_fail_beam_off_response()
+
+        state = read_tile_state()
+        tiles = state.get("tiles", tiles)
 
         # Next tile move
         if tile_index + 1 < len(tiles):
@@ -2583,14 +2764,20 @@ def handle_active_tile_loop(previous_state, image_id, iteration, logger, output_
             )
             return build_reposition_json(nt["stage_x_m"], nt["stage_y_m"])
 
-        # Last tile completed: run QA once and finish section.
-        clear_tile_state()
-        if imagei is None:
-            logger.log("Final tile image unavailable; marking section Finish by default.", level="WARN")
-            response = build_finish_response()
-            return response
+        # Last tile completed: build a section-level preview, run QA once, and finish section.
+        contact_sheet_path = write_tile_contact_sheet(state, aq_output_folder, logger)
+        if contact_sheet_path is None:
+            clear_tile_state()
+            return build_fail_beam_off_response()
 
-        good_image_flag = handle_QA(imagei, section_number, logger)
+        qa_image = cv2.imread(contact_sheet_path, cv2.IMREAD_UNCHANGED)
+        if qa_image is None:
+            logger.log("Could not read tile contact sheet for QA.", level="ERROR")
+            clear_tile_state()
+            return build_fail_beam_off_response()
+
+        clear_tile_state()
+        good_image_flag = handle_QA(qa_image, section_number, logger)
         if good_image_flag:
             logger.log("All tiles done; section QA passed.", level="INFO")
             cnt = read_stig_counter()
@@ -2707,6 +2894,9 @@ def main():
         clear_pre_overview_reposition_state()
         return
 
+    if not PRE_OVERVIEW_STAGE_TEST_ENABLED:
+        clear_pre_overview_reposition_state()
+
     if not MOSAIC_ENABLED:
         clear_tile_state()
     else:
@@ -2724,19 +2914,24 @@ def main():
             return
 
     if previous_state == "MoveStageXy":
-        # Test hook: add one explicit stage reposition before the normal overview image.
-        reposition_response = build_pre_overview_left_reposition(
-            logger,
-            current_stage_x_m,
-            current_stage_y_m
-        )
-        if reposition_response is not None:
-            print(json.dumps(reposition_response, indent=4))
-            return
+        if PRE_OVERVIEW_STAGE_TEST_ENABLED:
+            # Test hook: add one explicit stage reposition before the normal overview image.
+            reposition_response = build_pre_overview_left_reposition(
+                logger,
+                current_stage_x_m,
+                current_stage_y_m
+            )
+            if reposition_response is not None:
+                print(json.dumps(reposition_response, indent=4))
+                return
 
-        # If no stage position was available for the test move, keep the normal flow alive.
+        # Normal flow: request an overview image at the current section.
         handle_first_iteration(logger)
-    elif previous_state == "Reposition" and handle_pre_overview_reposition_callback(logger):
+    elif (
+        previous_state == "Reposition"
+        and PRE_OVERVIEW_STAGE_TEST_ENABLED
+        and handle_pre_overview_reposition_callback(logger)
+    ):
         return
     else:
         if not image_id == "":
