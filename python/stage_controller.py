@@ -2553,27 +2553,50 @@ def normalize_image_for_tiff(image):
     return np.ascontiguousarray(arr)
 
 
-def validate_tile_image_shape(image, expected_pixel_count, logger, tile_label):
+def expected_tile_pixel_shape(tile, pixel_count):
+    try:
+        fov_um = float(FOVR)
+        tile_w_um = float(tile.get("tile_w_um", 0.0))
+        tile_h_um = float(tile.get("tile_h_um", 0.0))
+        pixel_count = int(pixel_count)
+    except Exception:
+        return None, None
+
+    if fov_um <= 0 or pixel_count <= 0 or tile_w_um <= 0 or tile_h_um <= 0:
+        return None, None
+
+    expected_w = max(1, int(round((tile_w_um / fov_um) * pixel_count)))
+    expected_h = max(1, int(round((tile_h_um / fov_um) * pixel_count)))
+    return expected_w, expected_h
+
+
+def validate_tile_image_shape(image, tile, expected_pixel_count, logger, tile_label):
     if image is None or not hasattr(image, "shape") or len(image.shape) < 2:
         logger.log(f"{tile_label}: invalid tile image array.", level="ERROR")
         return False
 
-    try:
-        expected = int(expected_pixel_count)
-    except Exception:
-        expected = 0
-
-    if expected <= 0:
+    h, w = image.shape[:2]
+    expected_w, expected_h = expected_tile_pixel_shape(tile, expected_pixel_count)
+    if expected_w is None or expected_h is None:
+        logger.log(f"{tile_label}: saved image size is {w}x{h} px.", level="INFO")
         return True
 
-    h, w = image.shape[:2]
-    if h != expected or w != expected:
+    # Fibics returns the cropped geometry image, not the full PixelCount x PixelCount FOV.
+    # Allow a few pixels for rounding/scanner rasterization.
+    tolerance_px = max(4, int(round(0.005 * max(expected_w, expected_h))))
+    if abs(w - expected_w) > tolerance_px or abs(h - expected_h) > tolerance_px:
         logger.log(
-            f"{tile_label}: image size {w}x{h} px does not match requested PixelCount {expected}.",
+            f"{tile_label}: image size {w}x{h} px does not match expected tile size "
+            f"{expected_w}x{expected_h} px from tile geometry.",
             level="ERROR"
         )
         return False
 
+    logger.log(
+        f"{tile_label}: image size {w}x{h} px matches expected tile size "
+        f"{expected_w}x{expected_h} px.",
+        level="INFO"
+    )
     return True
 
 
@@ -2618,7 +2641,7 @@ def save_tile_image_and_update_state(state, tile_index, imagei, logger):
     expected_pixel_count = int(state.get("expected_pixel_count", PIXELCR))
 
     image_to_save = normalize_image_for_tiff(imagei)
-    if not validate_tile_image_shape(image_to_save, expected_pixel_count, logger, tile_label):
+    if not validate_tile_image_shape(image_to_save, tile, expected_pixel_count, logger, tile_label):
         return False
 
     sec_dir = state.get("section_output_dir")
@@ -2629,6 +2652,9 @@ def save_tile_image_and_update_state(state, tile_index, imagei, logger):
         return False
 
     h, w = image_to_save.shape[:2]
+    expected_w, expected_h = expected_tile_pixel_shape(tile, expected_pixel_count)
+    if expected_w is not None and expected_h is not None:
+        tile["expected_image_shape"] = [int(expected_h), int(expected_w)]
     tile["image_path"] = tile_path
     tile["image_shape"] = [int(h), int(w)] if image_to_save.ndim == 2 else [int(h), int(w), int(image_to_save.shape[2])]
     tile["saved"] = True
