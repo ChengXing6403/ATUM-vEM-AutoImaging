@@ -1353,7 +1353,8 @@ def build_reposition_json(stage_x_m, stage_y_m, reposition_fov_um=30.0):
 def build_pre_overview_left_reposition(logger, base_x_m, base_y_m):
     """
     Test hook: before the normal overview image, move the stage left by a fixed
-    offset using Fibics Reposition JSON. The next callback resumes overview.
+    offset using Fibics Reposition JSON. This should make overview content shift
+    right between sections. The next callback resumes overview.
     """
     if base_x_m is None or base_y_m is None:
         logger.log(
@@ -1373,11 +1374,12 @@ def build_pre_overview_left_reposition(logger, base_x_m, base_y_m):
         "target_stage_x_m": float(target_x_m),
         "target_stage_y_m": float(target_y_m),
         "left_move_um": float(PRE_OVERVIEW_STAGE_TEST_MOVE_UM),
+        "expected_overview_shift": "right",
         "created": datetime.now().isoformat()
     })
     logger.log(
         f"Pre-overview test reposition: moving left {PRE_OVERVIEW_STAGE_TEST_MOVE_UM} um "
-        f"to X={target_x_m} m, Y={target_y_m} m",
+        f"to X={target_x_m} m, Y={target_y_m} m; expected overview content shift is right.",
         level="INFO"
     )
     return build_reposition_json(target_x_m, target_y_m)
