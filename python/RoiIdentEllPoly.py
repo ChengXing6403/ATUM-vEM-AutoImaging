@@ -480,21 +480,25 @@ def adjust_angle(angle):
     """Convert a y-up/Fibics angle to OpenCV's y-down screen convention."""
     return (-float(angle)) % 360.0
     
-def delete_shapes(img):
+def delete_shapes():
     """Delete the currently selected shape."""
-    global selected_shapes, selected_rois
+    global selected_shapes, selected_rois, selected_shape
 
     for shape in selected_shapes:
-        shape_type, shape_data = shape
+        _, shape_data = shape
         # Use a manual search to find the matching shape and remove it
         selected_rois = [roi for roi in selected_rois if not are_shapes_equal(roi, shape_data)]
     selected_shapes.clear()
+    selected_shape = None
 
 def reset_shapes():
     """Delete all shapes."""
-    global selected_rois, selected_shape
+    global selected_rois, selected_shapes, selected_shape, points, drawing
     selected_rois.clear()
-    selected_shape = None  # Clear any current selection
+    selected_shapes.clear()
+    selected_shape = None
+    points.clear()
+    drawing = False
     # print("All shapes have been reset.")  # Debugging message
 
 # Selecting Shape 
