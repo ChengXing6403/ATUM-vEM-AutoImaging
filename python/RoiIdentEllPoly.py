@@ -86,6 +86,7 @@ def Normalize_Scale(json_output, rois, scaling_factors):
     global img_center
 
     for roi in rois:
+        rotation_angle = float(roi.get("rotation_angle", 0.0)) % 360.0
         # Scale helper function - to scale to [-0.5, 0.5]^2 normalized cords
         def scale_to_original(x, y):
             sx, sy = scaling_factors
@@ -105,7 +106,7 @@ def Normalize_Scale(json_output, rois, scaling_factors):
                     },
                     "Width": {"Value": scaled_axes[0] * 2, "Unit": "px"},
                     "Height": {"Value": scaled_axes[1] * 2, "Unit": "px"},
-                    "Rotation": {"Value": roi["rotation_angle"], "Unit": "deg"}
+                    "Rotation": {"Value": rotation_angle, "Unit": "deg"}
                 }
             })
         elif roi["shape"] == "rectangle":
@@ -121,7 +122,7 @@ def Normalize_Scale(json_output, rois, scaling_factors):
                     },
                     "Width": {"Value": abs(scaled_end[0] - scaled_start[0]), "Unit": "px"},
                     "Height": {"Value": abs(scaled_end[1] - scaled_start[1]), "Unit": "px"},
-                    "Rotation": {"Value": roi["rotation_angle"], "Unit": "deg"}
+                    "Rotation": {"Value": rotation_angle, "Unit": "deg"}
                 }
             })
         elif roi["shape"] == "polygon":
@@ -138,7 +139,7 @@ def Normalize_Scale(json_output, rois, scaling_factors):
                         {"X": {"Value": point[0], "Unit": "px"}, "Y": {"Value": point[1], "Unit": "px"}}
                         for point in scaled_points
                     ],
-                    "Rotation": {"Value": roi["rotation_angle"], "Unit": "deg"}
+                    "Rotation": {"Value": rotation_angle, "Unit": "deg"}
                 }
             })
         elif roi["shape"] == "circle":
@@ -153,7 +154,7 @@ def Normalize_Scale(json_output, rois, scaling_factors):
                     },
                     "Width": {"Value": scaled_radius * 2, "Unit": "px"},
                     "Height": {"Value": scaled_radius * 2, "Unit": "px"},
-                    "Rotation": {"Value": roi["rotation_angle"], "Unit": "deg"}
+                    "Rotation": {"Value": rotation_angle, "Unit": "deg"}
                 }
             })
 
@@ -469,17 +470,15 @@ def handle_rotation(event, x, y):
         rotation_angle = np.arctan2(-(y - center[1]), x - center[0]) * (180 / np.pi) - tmpangle  * (180 / np.pi)  # Convert to degrees
         if rotation_angle < 0:
             rotation_angle = 360 + rotation_angle
-        shape_data["rotation_angle"] = strangle + rotation_angle  # Update rotation
+        shape_data["rotation_angle"] = (strangle + rotation_angle) % 360.0
     elif event == cv2.EVENT_LBUTTONUP:
         selected_shape = None  # Deselect
         tmpangle = 0
         strangle = 0
 
 def adjust_angle(angle):
-    if angle > 180:
-        return 360 - angle
-    else:
-        return -angle
+    """Convert a y-up/Fibics angle to OpenCV's y-down screen convention."""
+    return (-float(angle)) % 360.0
     
 def delete_shapes(img):
     """Delete the currently selected shape."""
@@ -620,9 +619,12 @@ def handle_circle(event, x, y, img_copy):
         drawing = False
 
 
-def _draw_size_label(img, tl, br, fov_um, screen_w, screen_h):
+def _draw_size_label(img, tl, br, fov_um, screen_w, screen_h, size_px=None):
     x1, y1 = tl; x2, y2 = br
-    w_px = abs(x2 - x1); h_px = abs(y2 - y1)
+    if size_px is None:
+        w_px = abs(x2 - x1); h_px = abs(y2 - y1)
+    else:
+        w_px, h_px = [abs(float(value)) for value in size_px]
 
     text_um = ""
     if fov_um is not None and screen_w > 0 and screen_h > 0:
@@ -737,7 +739,14 @@ def draw_all_shapes(img):
 
             # Label from the axis-aligned bounding box of the rotated rect
             tl, br = _aabb_from_pts(pts)
-            _draw_size_label(img, tl, br, OVERVIEW_FOV_UM, SCREEN_W, SCREEN_H)
+            roi_size = (
+                roi["end"][0] - roi["start"][0],
+                roi["end"][1] - roi["start"][1]
+            )
+            _draw_size_label(
+                img, tl, br, OVERVIEW_FOV_UM, SCREEN_W, SCREEN_H,
+                size_px=roi_size
+            )
         elif roi["shape"] == "polygon":
             rotp = [rotate_point_around_center(point, np.deg2rad(adjust_angle(roi["rotation_angle"]))) for point in roi["points"]]
             wrtocenter = [(point[0] + roi["center"][0], point[1] + roi["center"][1]) for point in rotp]
