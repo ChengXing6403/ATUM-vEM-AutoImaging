@@ -260,7 +260,16 @@ def select_autofocus_bbox(image, window_name="Select autofocus area"):
 
     title = f"{window_name} - drag a box, then press ENTER/SPACE"
     try:
-        x, y, w, h = cv2.selectROI(title, display, showCrosshair=True, fromCenter=False)
+        # Rhodium treats the controller's complete stdout stream as its JSON
+        # response.  OpenCV otherwise prints "Select a ROI..." to stdout, which
+        # is appended after the valid JSON and makes Rhodium reject it.
+        x, y, w, h = cv2.selectROI(
+            title,
+            display,
+            showCrosshair=True,
+            fromCenter=False,
+            printNotice=False,
+        )
     finally:
         try:
             cv2.destroyWindow(title)
