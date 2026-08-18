@@ -3114,7 +3114,8 @@ def normalize_image_for_tiff(image):
     return np.ascontiguousarray(arr)
 
 
-def expected_tile_pixel_shape(tile, pixel_count):
+def expected_tile_content_pixel_shape(tile, pixel_count):
+    """Expected straightened tile content size before rotation expands its raster."""
     try:
         fov_um = float(FOVR)
         tile_w_um = float(tile.get("tile_w_um", 0.0))
@@ -3131,6 +3132,23 @@ def expected_tile_pixel_shape(tile, pixel_count):
     return expected_w, expected_h
 
 
+def expected_tile_pixel_shape(tile, pixel_count):
+    """Expected DMS raster extent for a possibly rotated rectangular tile."""
+    content_w, content_h = expected_tile_content_pixel_shape(tile, pixel_count)
+    if content_w is None or content_h is None:
+        return None, None
+
+    try:
+        theta = np.deg2rad(float(tile.get("tile_rot_deg", 0.0)))
+    except (TypeError, ValueError):
+        theta = 0.0
+    c = abs(float(np.cos(theta)))
+    s = abs(float(np.sin(theta)))
+    raster_w = max(1, int(round(content_w * c + content_h * s)))
+    raster_h = max(1, int(round(content_w * s + content_h * c)))
+    return raster_w, raster_h
+
+
 def validate_tile_image_shape(image, tile, expected_pixel_count, logger, tile_label):
     if image is None or not hasattr(image, "shape") or len(image.shape) < 2:
         logger.log(f"{tile_label}: invalid tile image array.", level="ERROR")
@@ -3142,23 +3160,72 @@ def validate_tile_image_shape(image, tile, expected_pixel_count, logger, tile_la
         logger.log(f"{tile_label}: saved image size is {w}x{h} px.", level="INFO")
         return True
 
-    # Fibics returns the cropped geometry image, not the full PixelCount x PixelCount FOV.
+    # Fibics returns the axis-aligned raster extent around a rotated rectangle.
     # Allow a few pixels for rounding/scanner rasterization.
     tolerance_px = max(4, int(round(0.005 * max(expected_w, expected_h))))
     if abs(w - expected_w) > tolerance_px or abs(h - expected_h) > tolerance_px:
         logger.log(
-            f"{tile_label}: image size {w}x{h} px does not match expected tile size "
-            f"{expected_w}x{expected_h} px from tile geometry.",
-            level="ERROR"
+            f"{tile_label}: DMS raster size {w}x{h} px differs from the rotation-aware "
+            f"estimate {expected_w}x{expected_h} px; preserving the image and continuing.",
+            level="WARN"
         )
-        return False
+        return True
 
     logger.log(
-        f"{tile_label}: image size {w}x{h} px matches expected tile size "
-        f"{expected_w}x{expected_h} px.",
+        f"{tile_label}: DMS raster size {w}x{h} px matches the rotation-aware "
+        f"estimate {expected_w}x{expected_h} px.",
         level="INFO"
     )
     return True
+
+
+def straighten_tile_image(image, tile, expected_pixel_count, logger=None, tile_label="Tile"):
+    """Inverse-rotate a DMS tile raster to the requested rectangular tile content."""
+    content_w, content_h = expected_tile_content_pixel_shape(tile, expected_pixel_count)
+    if content_w is None or content_h is None:
+        return image
+
+    rotation_deg = normalize_angle_deg(float(tile.get("tile_rot_deg", 0.0)))
+    raw_h, raw_w = image.shape[:2]
+    if rotation_deg == 0.0 and (raw_w, raw_h) == (content_w, content_h):
+        return image
+
+    cx = 0.5 * raw_w
+    cy_screen = 0.5 * raw_h
+    top_left_yup = (
+        cx - 0.5 * content_w,
+        raw_h - (cy_screen - 0.5 * content_h),
+    )
+    bottom_right_yup = (
+        cx + 0.5 * content_w,
+        raw_h - (cy_screen + 0.5 * content_h),
+    )
+    # Fibics' positive geometry angle is y-up.  The returned y-down raster is
+    # therefore visually rotated in the opposite direction; this crop helper's
+    # screen-space transform takes the original Fibics angle to undo it.
+    image_rotation = rotation_deg
+    straightened = crop_rotated_from_yup(
+        image,
+        top_left_yup,
+        bottom_right_yup,
+        image_rotation,
+        logger=logger,
+    )
+    if straightened is None:
+        if logger:
+            logger.log(
+                f"{tile_label}: could not straighten rotated tile; saving its raw raster.",
+                level="WARN",
+            )
+        return image
+
+    if logger:
+        logger.log(
+            f"{tile_label}: straightened DMS raster {raw_w}x{raw_h} px to "
+            f"{straightened.shape[1]}x{straightened.shape[0]} px.",
+            level="INFO",
+        )
+    return straightened
 
 
 def tile_filename(tile):
@@ -3202,9 +3269,18 @@ def save_tile_image_and_update_state(state, tile_index, imagei, logger):
     tile_label = f"Tile {tile_index + 1}/{len(tiles)}"
     expected_pixel_count = int(state.get("expected_pixel_count", PIXELCR))
 
-    image_to_save = normalize_image_for_tiff(imagei)
-    if not validate_tile_image_shape(image_to_save, tile, expected_pixel_count, logger, tile_label):
+    raw_image = normalize_image_for_tiff(imagei)
+    if not validate_tile_image_shape(raw_image, tile, expected_pixel_count, logger, tile_label):
         return False
+    image_to_save = normalize_image_for_tiff(
+        straighten_tile_image(
+            raw_image,
+            tile,
+            expected_pixel_count,
+            logger=logger,
+            tile_label=tile_label,
+        )
+    )
 
     sec_dir = state.get("section_output_dir")
     os.makedirs(sec_dir, exist_ok=True)
@@ -3214,9 +3290,13 @@ def save_tile_image_and_update_state(state, tile_index, imagei, logger):
         return False
 
     h, w = image_to_save.shape[:2]
-    expected_w, expected_h = expected_tile_pixel_shape(tile, expected_pixel_count)
+    expected_w, expected_h = expected_tile_content_pixel_shape(tile, expected_pixel_count)
+    expected_raw_w, expected_raw_h = expected_tile_pixel_shape(tile, expected_pixel_count)
     if expected_w is not None and expected_h is not None:
         tile["expected_image_shape"] = [int(expected_h), int(expected_w)]
+    if expected_raw_w is not None and expected_raw_h is not None:
+        tile["expected_raw_image_shape"] = [int(expected_raw_h), int(expected_raw_w)]
+    tile["raw_image_shape"] = list(raw_image.shape)
     tile["image_path"] = tile_path
     tile["image_shape"] = [int(h), int(w)] if image_to_save.ndim == 2 else [int(h), int(w), int(image_to_save.shape[2])]
     tile["saved"] = True
