@@ -45,6 +45,8 @@ DEFAULT_MOSAIC_SPLIT_Y = 1
 MOSAIC_FORCE_DEFAULT_GRID = False
 PRE_OVERVIEW_STAGE_TEST_ENABLED = False
 PRE_OVERVIEW_STAGE_TEST_MOVE_UM = 100.0
+USE_CENTERED_OVERVIEW_AUTOFOCUS = True
+CENTERED_AUTOFOCUS_SIZE_UM = 10.0
 
 # Import-safe defaults.  ``main`` replaces these with monitor settings on each
 # callback, while keeping the geometry helpers directly testable.
@@ -64,24 +66,14 @@ FEATURE_DETECTOR = "FAST_BRIEF"
 # Microscope Communication
 
 def generate_run_af_json(jsons_geo=None, logger=None):
-    """Build the explicit AF command, following the saved ROI-relative area."""
-    af_rect = autofocus_rectangle_real(jsons_geo, logger=logger)
-    if af_rect is None:
-        af_x_m, af_y_m = 0.0, 0.0
-        af_w_m, af_h_m = 10e-6, 10e-6
-        af_rot = 0.0
-    else:
-        af_x_m = af_rect["offset_x_um"] * 1e-6
-        af_y_m = af_rect["offset_y_um"] * 1e-6
-        af_w_m = af_rect["width_um"] * 1e-6
-        af_h_m = af_rect["height_um"] * 1e-6
-        af_rot = af_rect["rotation_deg"]
-
-    af_fov_m = max(
-        12e-6,
-        2.0 * (abs(af_x_m) + 0.5 * af_w_m),
-        2.0 * (abs(af_y_m) + 0.5 * af_h_m),
-    )
+    """Build the known-working fixed autofocus command at overview centre."""
+    af_size_m = float(CENTERED_AUTOFOCUS_SIZE_UM) / 1e6
+    if logger:
+        logger.log(
+            f"Using fixed centred autofocus area: {CENTERED_AUTOFOCUS_SIZE_UM:g}x"
+            f"{CENTERED_AUTOFOCUS_SIZE_UM:g} um at overview offset (0, 0).",
+            level="INFO",
+        )
     return {
         "Status": {
             "Command": "Continue"
@@ -90,18 +82,18 @@ def generate_run_af_json(jsons_geo=None, logger=None):
             "StackName": "Af",
             "Settings": {
                 "Shape": {
-                    "Beam": {"Name": "SEM", "Fov": {"Value": af_fov_m, "Unit": "m" }},
+                    "Beam": {"Name": "SEM", "Fov": {"Value": 12e-6, "Unit": "m" }},
                     "Probe": {"Id": "Do not change"},
                     "Geometries": [
                         {
                             "Rectangle": {
-                                "Rotation": {"Unit": "deg", "Value": af_rot},
+                                "Rotation": {"Unit": "deg", "Value": 0.0},
                                 "Offset": {
-                                    "X": {"Unit": "m", "Value": af_x_m},
-                                    "Y": {"Unit": "m", "Value": af_y_m}
+                                    "X": {"Unit": "m", "Value": 0.0},
+                                    "Y": {"Unit": "m", "Value": 0.0}
                                 },
-                                "Width": {"Unit": "m", "Value": af_w_m},
-                                "Height": {"Unit": "m", "Value": af_h_m}
+                                "Width": {"Unit": "m", "Value": af_size_m},
+                                "Height": {"Unit": "m", "Value": af_size_m}
                             }
                         }
                     ]
@@ -1733,8 +1725,13 @@ def build_centered_tile_roi_json(tile):
     tile_h = float(tile["tile_h_um"])
     tile_rot = float(tile["tile_rot_deg"])
 
-    profile = read_autofocus_region()
-    if profile:
+    profile = None if USE_CENTERED_OVERVIEW_AUTOFOCUS else read_autofocus_region()
+    if USE_CENTERED_OVERVIEW_AUTOFOCUS:
+        shiftx = 0.0
+        shifty = 0.0
+        af_w = min(tile_w, float(CENTERED_AUTOFOCUS_SIZE_UM))
+        af_h = min(tile_h, float(CENTERED_AUTOFOCUS_SIZE_UM))
+    elif profile:
         local_x = float(profile.get("offset_x_fraction", 0.0)) * tile_w
         local_y = float(profile.get("offset_y_fraction", 0.0)) * tile_h
         theta = np.deg2rad(tile_rot)
@@ -1749,7 +1746,10 @@ def build_centered_tile_roi_json(tile):
         af_w = tile_w
         af_h = tile_h
 
-    af_off = bool(UI_PARAMS.get("af_off_area", False))
+    af_off = (
+        not USE_CENTERED_OVERVIEW_AUTOFOCUS
+        and bool(UI_PARAMS.get("af_off_area", False))
+    )
     if af_off:
         shiftx += 2.0 * af_w
 
@@ -2013,8 +2013,17 @@ def cordConversion_normalized_to_real(jsons_geo, fov_real):
     if af_base is None:
         return None, None
 
-    mapped_af = autofocus_rectangle_real(jsons_geo)
-    if mapped_af is not None:
+    mapped_af = (
+        None if USE_CENTERED_OVERVIEW_AUTOFOCUS
+        else autofocus_rectangle_real(jsons_geo)
+    )
+    if USE_CENTERED_OVERVIEW_AUTOFOCUS:
+        af_x = 0.0
+        af_y = 0.0
+        af_w = float(CENTERED_AUTOFOCUS_SIZE_UM)
+        af_h = float(CENTERED_AUTOFOCUS_SIZE_UM)
+        af_rot = 0.0
+    elif mapped_af is not None:
         af_x = mapped_af["offset_x_um"]
         af_y = mapped_af["offset_y_um"]
         af_w = mapped_af["width_um"]
@@ -2023,7 +2032,10 @@ def cordConversion_normalized_to_real(jsons_geo, fov_real):
     else:
         af_x, af_y, af_w, af_h, af_rot = af_base
 
-    af_off = bool(UI_PARAMS.get("af_off_area", False))
+    af_off = (
+        not USE_CENTERED_OVERVIEW_AUTOFOCUS
+        and bool(UI_PARAMS.get("af_off_area", False))
+    )
     shiftx = (2.0 * af_w) if af_off else 0.0
     shifty = 0
 
@@ -2141,7 +2153,12 @@ def process_first_image(image_path, img_name, output_folder, section_number, log
         return []
     save_straightened_image(cropped_image, section_number, logger=logger)
 
-    if not prompt_and_save_autofocus_region(cropped_image, logger):
+    if USE_CENTERED_OVERVIEW_AUTOFOCUS:
+        logger.log(
+            "Autofocus-area selection skipped; autofocus is fixed at overview centre.",
+            level="INFO",
+        )
+    elif not prompt_and_save_autofocus_region(cropped_image, logger):
         return []
 
     # Save only the supported primary rectangle, matching the single-ROI workflow.
@@ -2909,10 +2926,9 @@ def prepare_overview_section(image, section_number, overview_folder, output_fold
     if not matched_ok:
         return [], False
 
-    # Supports the monitor's "Reselect Autofocus Area" action without requiring
-    # metadata deletion: the next prepared overview reopens the popup on the
-    # freshly matched, straightened ROI.
-    if read_autofocus_region() is None:
+    # Keep the selectable-area path available for later debugging, but do not
+    # enter it while the temporary fixed-centre mode is active.
+    if not USE_CENTERED_OVERVIEW_AUTOFOCUS and read_autofocus_region() is None:
         rect = first_rectangle(jsons_geo)
         if rect is None:
             logger.log("Cannot select autofocus area without a rectangular ROI.", level="ERROR")

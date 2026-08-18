@@ -332,7 +332,12 @@ class PersistentMonitorUI:
         self.entries["mosaic_split_y"] = entry_my
 
         self.af_off_var.set(self.params.get("af_off_area", False))
-        ttk.Checkbutton(misc_frame, text="AF off area (shift AF/AS 2× width right)", variable=self.af_off_var).pack(anchor="w")
+        ttk.Checkbutton(
+            misc_frame,
+            text="AF off area (disabled for centred AF)",
+            variable=self.af_off_var,
+            state=tk.DISABLED,
+        ).pack(anchor="w")
 
         self.translation_rotation_only_var.set(self.params.get("translation_rotation_only", False))
         ttk.Checkbutton(
@@ -369,10 +374,11 @@ class PersistentMonitorUI:
         button_frame.pack(pady=10, fill="x")
         ttk.Button(button_frame, text="Refresh", command=self.refresh_data).pack(side=tk.LEFT, expand=True, fill="x", padx=(0, 5))
         ttk.Button(button_frame, text="Reset Data Folders", command=self.clear_datamanagement).pack(side=tk.LEFT, expand=True, fill="x", padx=(5, 0))
-        ttk.Button(
+        ttk.Label(
             right_controls,
-            text="Reselect Autofocus Area Next Run",
-            command=self.reset_autofocus_region
+            text="Autofocus area: fixed 10x10 um at overview centre",
+            anchor="center",
+            wraplength=280,
         ).pack(fill="x", pady=(0, 10))
 
         # -------------------- LEFT CONTROLS --------------------
