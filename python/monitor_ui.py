@@ -5,6 +5,7 @@ from PIL import Image, ImageTk
 import os
 import json
 import cv2
+import re
 
 # --- Folder paths (absolute or relative) ---
 BASE = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement"
@@ -13,6 +14,7 @@ acquired_folder = os.path.join(BASE, "Aquired_ROI")
 match_folder = os.path.join(BASE, "match_images")
 bbox_folder = os.path.join(BASE, "bbox_images")
 meta_folder =  os.path.join(BASE, "templates_and_metadata")
+straightened_folder = os.path.join(BASE, "straightened_ROI")
 params_path = os.path.join(BASE, "params.json")
 autofocus_flag_path = os.path.join(BASE, "autofocus_flag.txt")
 stig_counter_path = os.path.join(BASE, "stig_counter.txt")
@@ -21,6 +23,8 @@ shutdown_pending_path = os.path.join(BASE, "shutdown_pending.txt")
 stage_position_path = os.path.join(BASE, "last_stage_position.json")
 tile_state_path = os.path.join(BASE, "tile_state.json")
 pre_overview_reposition_state_path = os.path.join(BASE, "pre_overview_reposition_state.json")
+autofocus_region_path = os.path.join(BASE, "autofocus_region.json")
+section_context_path = os.path.join(BASE, "section_context.json")
 
 # --- UI Class ---
 class PersistentMonitorUI:
@@ -30,7 +34,7 @@ class PersistentMonitorUI:
         self.root.geometry("1500x800")
 
         self.current_section = 1
-        self.display_modes = ["overview", "bbox", "match", "acquired"]
+        self.display_modes = ["overview", "bbox", "match", "acquired", "straightened"]
         self.display_mode = tk.StringVar(value=self.display_modes[0])
         self.image_label = None
 
@@ -42,6 +46,7 @@ class PersistentMonitorUI:
         self.use_blur_var = tk.BooleanVar()
         self.af_off_var = tk.BooleanVar()
         self.translation_rotation_only_var = tk.BooleanVar()
+        self.save_straightened_var = tk.BooleanVar()
         self.setup_ui()
 
         self.root.bind("<Up>", self.cycle_display_mode_up)
@@ -51,7 +56,7 @@ class PersistentMonitorUI:
 
     def refresh_data(self):
         self.section_count = self.detect_sections()
-        self.section_slider.config(to=self.section_count)
+        self.section_slider.config(to=max(1, self.section_count))
 
         if self.current_section > self.section_count:
             self.current_section = self.section_count
@@ -62,7 +67,14 @@ class PersistentMonitorUI:
         self.render_image()
 
     def detect_sections(self):
-        return len([f for f in os.listdir(overview_folder) if f.endswith(('.png', '.jpg', '.tif'))])
+        if not os.path.isdir(overview_folder):
+            return 0
+        section_numbers = []
+        for filename in os.listdir(overview_folder):
+            match = re.match(r"^overview_(\d+)\.(?:png|jpg|jpeg|tif)$", filename, re.IGNORECASE)
+            if match:
+                section_numbers.append(int(match.group(1)))
+        return max(section_numbers, default=0)
 
     def load_params(self):
         # Provide defaults for all ROIUI + old params
@@ -108,7 +120,12 @@ class PersistentMonitorUI:
             "mosaic_split_y": 1,
             # AF burn protection (shift AF/AS area)
             "af_off_area": False,
-            "translation_rotation_only": False
+            "translation_rotation_only": False,
+            "matching_mode": "roi_template",
+            "full_overview_scale": 0.5,
+            "max_match_features": 50000,
+            "bf_max_features": 12000,
+            "save_straightened_roi": True
         }
         if not os.path.exists(params_path):
             return defaults
@@ -139,6 +156,8 @@ class PersistentMonitorUI:
             self.params["af_off_area"] = self.af_off_var.get()
             self.params["feature_detector"] = self.feature_detector_var.get()
             self.params["translation_rotation_only"] = self.translation_rotation_only_var.get()
+            self.params["matching_mode"] = self.matching_mode_var.get()
+            self.params["save_straightened_roi"] = self.save_straightened_var.get()
 
             with open(params_path, "w") as f:
                 json.dump(self.params, f, indent=4)
@@ -151,7 +170,10 @@ class PersistentMonitorUI:
         if not confirm:
             return
 
-        folders_to_clear = [overview_folder, acquired_folder, match_folder, bbox_folder, meta_folder]
+        folders_to_clear = [
+            overview_folder, acquired_folder, match_folder, bbox_folder,
+            meta_folder, straightened_folder
+        ]
         for folder in folders_to_clear:
             if os.path.exists(folder):
                 for root, dirs, files in os.walk(folder, topdown=False):
@@ -170,7 +192,7 @@ class PersistentMonitorUI:
             f.write("False")
 
         self.section_count = 0
-        self.section_slider.config(to=0)
+        self.section_slider.config(to=1)
         self.image_label.config(image='', text="Folders cleared", fg="gray")
         try:
             with open(stig_counter_path, "w") as f:
@@ -188,9 +210,23 @@ class PersistentMonitorUI:
                 json.dump({"active": False}, f, indent=2)
             if os.path.exists(stage_position_path):
                 os.remove(stage_position_path)
+            for state_path in (autofocus_region_path, section_context_path):
+                if os.path.exists(state_path):
+                    os.remove(state_path)
         except Exception as e:
             print(f"Warning: could not reset mismatch state files: {e}")
         messagebox.showinfo("Done", "Data folders cleared (except logs).")
+
+    def reset_autofocus_region(self):
+        try:
+            if os.path.exists(autofocus_region_path):
+                os.remove(autofocus_region_path)
+            messagebox.showinfo(
+                "Autofocus area",
+                "The autofocus-area popup will be shown when the next run selects its first ROI."
+            )
+        except OSError as e:
+            messagebox.showerror("Autofocus area", f"Could not reset the saved area: {e}")
 
     def setup_ui(self):
         # ---- Layout: Left Controls | Center Image | Right Controls ----
@@ -239,6 +275,14 @@ class PersistentMonitorUI:
         self.use_pyramids_var.set(self.params.get("use_pyramids", False))
         ttk.Checkbutton(misc_frame, text="Use Pyramids", variable=self.use_pyramids_var).pack(anchor="w")
 
+        row_mm = ttk.Frame(misc_frame); row_mm.pack(fill="x", pady=2)
+        ttk.Label(row_mm, text="Matching mode").pack(side=tk.LEFT)
+        self.matching_mode_var = tk.StringVar(value=self.params.get("matching_mode", "roi_template"))
+        matching_modes = ["roi_template", "full_overview", "template_then_overview"]
+        ttk.OptionMenu(
+            row_mm, self.matching_mode_var, self.matching_mode_var.get(), *matching_modes
+        ).pack(side=tk.RIGHT, fill="x", expand=True)
+
         # (If you want to hide these when 'Use Pyramids' is unchecked, you can later add a trace on the checkbox.)
         row_pl = ttk.Frame(misc_frame); row_pl.pack(fill="x", pady=2)
         ttk.Label(row_pl, text="Pyramid Levels").pack(side=tk.LEFT)
@@ -254,6 +298,10 @@ class PersistentMonitorUI:
         entry_mr.insert(0, str(self.params.get("matcher_ratio", 0.75)))
         entry_mr.pack(side=tk.RIGHT)
         self.entries["matcher_ratio"] = entry_mr
+
+        make_param_input(misc_frame, "Full overview scale", "full_overview_scale")
+        make_param_input(misc_frame, "Max match features", "max_match_features")
+        make_param_input(misc_frame, "BF fallback features", "bf_max_features")
 
         row_lb = ttk.Frame(misc_frame); row_lb.pack(fill="x", pady=2)
         ttk.Label(row_lb, text="Max number of lookback sections").pack(side=tk.LEFT)
@@ -293,19 +341,26 @@ class PersistentMonitorUI:
             variable=self.translation_rotation_only_var
         ).pack(anchor="w")
 
+        self.save_straightened_var.set(self.params.get("save_straightened_roi", True))
+        ttk.Checkbutton(
+            misc_frame,
+            text="Save straightened ROI images",
+            variable=self.save_straightened_var
+        ).pack(anchor="w")
+
 
         # Confirm Save
         ttk.Button(right_controls, text="Confirm", command=self.save_params).pack(pady=10, fill="x")
 
         # Section Navigation
         tk.Label(right_controls, text="Section #").pack()
-        self.section_slider = tk.Scale(right_controls, from_=1, to=self.section_count, orient=tk.HORIZONTAL,
+        self.section_slider = tk.Scale(right_controls, from_=1, to=max(1, self.section_count), orient=tk.HORIZONTAL,
                                        command=self.update_section)
         self.section_slider.pack(fill="x")
 
         # View Selection
         tk.Label(right_controls, text="Display Mode").pack()
-        view_opts = ["overview", "bbox", "match", "acquired"]
+        view_opts = self.display_modes
         self.view_dropdown = ttk.OptionMenu(right_controls, self.display_mode, view_opts[0], *view_opts, command=lambda _: self.render_image())
         self.view_dropdown.pack(fill="x")
 
@@ -314,6 +369,11 @@ class PersistentMonitorUI:
         button_frame.pack(pady=10, fill="x")
         ttk.Button(button_frame, text="Refresh", command=self.refresh_data).pack(side=tk.LEFT, expand=True, fill="x", padx=(0, 5))
         ttk.Button(button_frame, text="Reset Data Folders", command=self.clear_datamanagement).pack(side=tk.LEFT, expand=True, fill="x", padx=(5, 0))
+        ttk.Button(
+            right_controls,
+            text="Reselect Autofocus Area Next Run",
+            command=self.reset_autofocus_region
+        ).pack(fill="x", pady=(0, 10))
 
         # -------------------- LEFT CONTROLS --------------------
         # Feature & Preprocessing
@@ -421,7 +481,8 @@ class PersistentMonitorUI:
             "overview": overview_folder,
             "bbox": bbox_folder,
             "match": match_folder,
-            "acquired": acquired_folder
+            "acquired": acquired_folder,
+            "straightened": straightened_folder
         }
         folder = folder_map.get(display)
         if not folder:

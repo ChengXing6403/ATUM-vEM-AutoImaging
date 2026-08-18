@@ -14,9 +14,8 @@ import cv2
 import matplotlib.pyplot as plt
 import numpy as np
 from datetime import datetime
-from PIL import Image
 from skimage.metrics import structural_similarity
-from RoiIdentEllPoly import displayAcquisition_ROI, Normalize_Scale
+from RoiIdentEllPoly import displayAcquisition_ROI, Normalize_Scale, select_autofocus_bbox
 import scipy.ndimage as ndimage
 import itertools
 import random
@@ -43,13 +42,46 @@ BUFFER4WIDTHHEIGTPERCENTAGE = 0.2
 MOSAIC_ENABLED = True
 DEFAULT_MOSAIC_SPLIT_X = 1
 DEFAULT_MOSAIC_SPLIT_Y = 1
-MOSAIC_FORCE_DEFAULT_GRID = True
+MOSAIC_FORCE_DEFAULT_GRID = False
 PRE_OVERVIEW_STAGE_TEST_ENABLED = False
 PRE_OVERVIEW_STAGE_TEST_MOVE_UM = 100.0
 
+# Import-safe defaults.  ``main`` replaces these with monitor settings on each
+# callback, while keeping the geometry helpers directly testable.
+UI_PARAMS = {}
+FOVO = 100.0
+FOVR = 100.0
+PIXELCR = 10000
+DWELLR = 4.0
+SIFT_PARAMS = {
+    "edgeThreshold": 10,
+    "sigma": 1.6,
+    "contrastThreshold": 0.04,
+    "nOctaveLayers": 3,
+}
+FEATURE_DETECTOR = "FAST_BRIEF"
+
 # Microscope Communication
 
-def generate_run_af_json():
+def generate_run_af_json(jsons_geo=None, logger=None):
+    """Build the explicit AF command, following the saved ROI-relative area."""
+    af_rect = autofocus_rectangle_real(jsons_geo, logger=logger)
+    if af_rect is None:
+        af_x_m, af_y_m = 0.0, 0.0
+        af_w_m, af_h_m = 10e-6, 10e-6
+        af_rot = 0.0
+    else:
+        af_x_m = af_rect["offset_x_um"] * 1e-6
+        af_y_m = af_rect["offset_y_um"] * 1e-6
+        af_w_m = af_rect["width_um"] * 1e-6
+        af_h_m = af_rect["height_um"] * 1e-6
+        af_rot = af_rect["rotation_deg"]
+
+    af_fov_m = max(
+        12e-6,
+        2.0 * (abs(af_x_m) + 0.5 * af_w_m),
+        2.0 * (abs(af_y_m) + 0.5 * af_h_m),
+    )
     return {
         "Status": {
             "Command": "Continue"
@@ -58,18 +90,18 @@ def generate_run_af_json():
             "StackName": "Af",
             "Settings": {
                 "Shape": {
-                    "Beam": {"Name": "SEM", "Fov": {"Value": 12E-6, "Unit": "m" }},
+                    "Beam": {"Name": "SEM", "Fov": {"Value": af_fov_m, "Unit": "m" }},
                     "Probe": {"Id": "Do not change"},
                     "Geometries": [
                         {
                             "Rectangle": {
-                                "Rotation": {"Unit": "deg", "Value": 0.0},
+                                "Rotation": {"Unit": "deg", "Value": af_rot},
                                 "Offset": {
-                                    "X": {"Unit": "m", "Value": 0.0},
-                                    "Y": {"Unit": "m", "Value": 0.0}
+                                    "X": {"Unit": "m", "Value": af_x_m},
+                                    "Y": {"Unit": "m", "Value": af_y_m}
                                 },
-                                "Width": {"Unit": "m", "Value": 10E-6},
-                                "Height": {"Unit": "m", "Value": 10E-6}
+                                "Width": {"Unit": "m", "Value": af_w_m},
+                                "Height": {"Unit": "m", "Value": af_h_m}
                             }
                         }
                     ]
@@ -206,10 +238,28 @@ def read_tile_state():
     return {"active": False}
 
 
+def write_json_atomic(path, value):
+    """Replace a small state file atomically so callbacks never read half JSON."""
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{path}.tmp"
+    with open(tmp_path, "w") as f:
+        json.dump(
+            value,
+            f,
+            indent=2,
+            default=lambda obj: obj.item() if isinstance(obj, np.generic) else obj.tolist()
+            if isinstance(obj, np.ndarray) else str(obj),
+        )
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, path)
+
+
 def write_tile_state(state_obj):
     try:
-        with open(tile_state_path, "w") as f:
-            json.dump(state_obj, f, indent=2)
+        write_json_atomic(tile_state_path, state_obj)
     except Exception:
         pass
 
@@ -231,14 +281,57 @@ def read_pre_overview_reposition_state():
 
 def write_pre_overview_reposition_state(state_obj):
     try:
-        with open(pre_overview_reposition_state_path, "w") as f:
-            json.dump(state_obj, f, indent=2)
+        write_json_atomic(pre_overview_reposition_state_path, state_obj)
     except Exception:
         pass
 
 
 def clear_pre_overview_reposition_state():
     write_pre_overview_reposition_state({"active": False})
+
+
+def read_autofocus_region():
+    try:
+        with open(autofocus_region_path, "r") as f:
+            value = json.load(f)
+        if isinstance(value, dict) and int(value.get("version", 0)) == 1:
+            return value
+    except Exception:
+        pass
+    return None
+
+
+def write_autofocus_region(value):
+    try:
+        write_json_atomic(autofocus_region_path, value)
+        return True
+    except Exception:
+        return False
+
+
+def read_section_context():
+    try:
+        with open(section_context_path, "r") as f:
+            value = json.load(f)
+        return value if isinstance(value, dict) else None
+    except Exception:
+        return None
+
+
+def write_section_context(value):
+    try:
+        write_json_atomic(section_context_path, value)
+        return True
+    except Exception:
+        return False
+
+
+def clear_section_context():
+    try:
+        if os.path.exists(section_context_path):
+            os.remove(section_context_path)
+    except Exception:
+        pass
 
 
 def build_finish_response():
@@ -321,7 +414,13 @@ def load_params_from_ui_format(params_path):
         "max_skip_sections": 3,
         "mosaic_split_x": DEFAULT_MOSAIC_SPLIT_X,
         "mosaic_split_y": DEFAULT_MOSAIC_SPLIT_Y,
-        "remove_scale_shear": False
+        "remove_scale_shear": False,
+        "translation_rotation_only": False,
+        "matching_mode": "roi_template",
+        "full_overview_scale": 0.5,
+        "max_match_features": 50000,
+        "bf_max_features": 12000,
+        "save_straightened_roi": True,
     }
 
     if not os.path.exists(params_path):
@@ -396,10 +495,15 @@ def detect_and_compute_fast_brief(img1, img2):
     kp1 = fast.detect(img1, None)
     kp2 = fast.detect(img2, None)
 
-    # BRIEF for descriptor extraction
-    brief = cv2.xfeatures2d.BriefDescriptorExtractor_create()
-    kp1, des1 = brief.compute(img1, kp1)
-    kp2, des2 = brief.compute(img2, kp2)
+    # BRIEF lives in opencv-contrib, while this repository pins opencv-python.
+    # Fall back to the built-in BRISK descriptor so the default mode remains
+    # usable on a clean requirements.txt installation.
+    if hasattr(cv2, "xfeatures2d") and hasattr(cv2.xfeatures2d, "BriefDescriptorExtractor_create"):
+        descriptor = cv2.xfeatures2d.BriefDescriptorExtractor_create()
+    else:
+        descriptor = cv2.BRISK_create()
+    kp1, des1 = descriptor.compute(img1, kp1)
+    kp2, des2 = descriptor.compute(img2, kp2)
     return kp1, des1, kp2, des2
 
 
@@ -443,6 +547,8 @@ def compute_features_and_descriptors(gray1, gray2, feature_detector, scale_facto
         kp1, des1, kp2, des2 = detect_and_compute_fast_brisk(resize1, resize2)
         # ditto
         norm_type = cv2.NORM_HAMMING
+    else:
+        raise ValueError(f"Unsupported feature detector: {feature_detector}")
     end = time.time()
     logger.log(f"Feature Detection took {end - start} seconds.", level="INFO")
 
@@ -685,12 +791,18 @@ def limit_descriptors(des, kps, max_count, rng=None):
     This is for BF matcher which has max 2**18 input
     """
     N = len(des)
+    max_count = max(1, int(max_count))
     if N <= max_count:
         idx = np.arange(N)
     else:
-        if rng is None:
-            rng = np.random.default_rng()
-        idx = rng.choice(N, size=max_count, replace=False)
+        if kps is not None and len(kps) == N:
+            # Stable selection is important for overview-to-overview matching.
+            responses = np.asarray([float(kp.response) for kp in kps])
+            idx = np.argpartition(responses, -max_count)[-max_count:]
+        else:
+            if rng is None:
+                rng = np.random.default_rng(0)
+            idx = rng.choice(N, size=max_count, replace=False)
     idx_sorted = np.sort(idx)
     des_used = des[idx_sorted]
     if kps is None:
@@ -923,7 +1035,21 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     # Use defined detector to detect and compute key points and descriptors
     if SIFT_params is None:
         SIFT_params = SIFT_PARAMS # Hard code to take settings from UI
-    kp1_full, kp2_full, des1, des2, norm_type = compute_features_and_descriptors(gray1, gray2, feature_detector, scale_factor, logger, SIFT_params)
+    try:
+        kp1_full, kp2_full, des1, des2, norm_type = compute_features_and_descriptors(
+            gray1, gray2, feature_detector, scale_factor, logger, SIFT_params
+        )
+    except (cv2.error, AttributeError, ValueError) as e:
+        logger.log(f"Feature detection failed safely for {feature_detector}: {e}", level="ERROR")
+        return None, None, False, (0, 0), data, None
+
+    if des1 is None or des2 is None or kp1_full is None or kp2_full is None:
+        logger.log("Feature detection did not produce descriptors for both images.", level="WARN")
+        return None, None, False, (0, 0), data, None
+
+    max_match_features = max(100, int(UI_PARAMS.get("max_match_features", 50000)))
+    des1, kp1_full, _ = limit_descriptors(des1, kp1_full, max_match_features)
+    des2, kp2_full, _ = limit_descriptors(des2, kp2_full, max_match_features)
 
     data["Feature Detector"] = feature_detector
     data["Template Key Points"] = kp1_full
@@ -934,8 +1060,10 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
 
     RATIO = float(UI_PARAMS.get("matcher_ratio", 0.75))
     MIN_MATCHES_FOR_MODEL = 5
-    BF_MAX_DESCRIPTORS = 2**18
-    BF_SAMPLE_SEED = None
+    # OpenCV encodes matcher indices in 18 bits.  The lower operational cap also
+    # bounds the quadratic memory/time cost of the BF fallback on full overviews.
+    BF_MAX_DESCRIPTORS = min(2**18 - 1, max(100, int(UI_PARAMS.get("bf_max_features", 12000))))
+    BF_SAMPLE_SEED = 0
 
     # Ensure FLANN dtypes
     if feature_detector == "SIFT":
@@ -947,7 +1075,11 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
 
     # --- Try FLANN first ---
     flann = make_flann(feature_detector, des1_f.dtype)
-    good_flann = knn_ratio_filter(flann, des1_f, des2_f, ratio=RATIO, k=2)
+    try:
+        good_flann = knn_ratio_filter(flann, des1_f, des2_f, ratio=RATIO, k=2)
+    except cv2.error as e:
+        logger.log(f"FLANN matching failed: {e}", level="WARN")
+        good_flann = []
     good_flann.sort(key=lambda m: m.distance)
     matches = good_flann
     backend = "FLANN"
@@ -977,7 +1109,11 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
         # NO FILTER: take all pairings via best match (one per query descriptor)
         # If crossCheck=False, bf.match gives best train for each query
         # If crossCheck=True, it keeps only mutual bests (a mild filter)
-        all_bf_matches = bf.match(des1_bf, des2_bf)
+        try:
+            all_bf_matches = bf.match(des1_bf, des2_bf)
+        except cv2.error as e:
+            logger.log(f"BF matching failed safely: {e}", level="ERROR")
+            return None, None, False, (0, 0), data, None
 
         # Sort and cap
         all_bf_matches = to_flat_match_list(all_bf_matches)
@@ -1016,8 +1152,12 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
         refineIters=50
     )
 
-    # if bool(UI_PARAMS.get("remove_scale_shear", False)):
-    #     M = constrain_affine_to_rotation_translation(M, logger=logger)
+    if M is None:
+        logger.log("RANSAC could not estimate an affine transform.", level="WARN")
+        return None, None, False, (0, 0), data, None
+
+    if bool(UI_PARAMS.get("translation_rotation_only", UI_PARAMS.get("remove_scale_shear", False))):
+        M = constrain_affine_to_rotation_translation(M, logger=logger)
 
     data["Matches"] = matches
     data["Source Points for Matches"] = src_pts
@@ -1030,6 +1170,13 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     logger.log(f"Matching and estimating Homography took {end - start} seconds.", level="INFO")
 
     ntl, nbr, good_match, translation = bounding_box_calculation(M, img1, img2, prev_roi, logger)
+    inlier_count = int(np.count_nonzero(inliers)) if inliers is not None else 0
+    inlier_ratio = inlier_count / max(1, len(matches))
+    data["Inlier Count"] = inlier_count
+    data["Inlier Ratio"] = inlier_ratio
+    if inlier_count < 3:
+        good_match = False
+        logger.log(f"Rejected affine with only {inlier_count} RANSAC inliers.", level="WARN")
     logger.log(f"Is it a good match [{good_match}]", level="INFO")
 
     # --- Visualization: keypoints and matches ---
@@ -1043,9 +1190,9 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     # All raw matches (after ratio test, before model fit)
     draw_matches(
         img1, f"{feature_detector}_ALL_MATCHES_{name}",
-        kp1_full, img2, kp2_full,
+        kp1_used, img2, kp2_used,
         matches, section_number,
-        max_matches=None,
+        max_matches=min(500, int(UI_PARAMS.get("max_match_features", 50000))),
         logger=logger
     )
 
@@ -1053,9 +1200,9 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     if inliers is not None:
         draw_matches(
             img1, f"{feature_detector}_USED_MATCHES_INLIERS_{name}",
-            kp1_full, img2, kp2_full,
+            kp1_used, img2, kp2_used,
             matches, section_number,
-            max_matches=None,
+            max_matches=min(500, int(UI_PARAMS.get("max_match_features", 50000))),
             inlier_mask=inliers,
             logger=logger
     )
@@ -1066,6 +1213,23 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     return ntl, nbr, good_match, translation, data, M
 
 # Data Management
+
+def save_straightened_image(image, section_number, logger=None):
+    """Persist the inverse-rotated ROI for the monitor's straightened view."""
+    if image is None or not bool(UI_PARAMS.get("save_straightened_roi", True)):
+        return None
+    try:
+        os.makedirs(straightened_folder, exist_ok=True)
+        path = os.path.join(straightened_folder, f"straightened_{int(section_number)}.tif")
+        if not cv2.imwrite(path, normalize_image_for_tiff(image)):
+            raise IOError("cv2.imwrite returned False")
+        if logger:
+            logger.log(f"Saved straightened ROI: {path}", level="INFO")
+        return path
+    except Exception as e:
+        if logger:
+            logger.log(f"Could not save straightened ROI: {e}", level="WARN")
+        return None
 
 def save_features(image_path, cropped_path, roi, jsons, feature_file):
     # Save arrays in a single npz file (fastest for large arrays)
@@ -1192,7 +1356,7 @@ def cordConversion_normalized_to_pixel(image, item):
     """
     Convert normalized Rectangle (with rotation) to:
       - rot_corners: 4x2 array of rotated pixel corner coords (x_right, y_down)
-      - aabb_tlbr: ((tl_x, tl_y_up), (br_x, br_y_up)) axis-aligned bbox in your existing (x, y_up) convention
+      - tl/br: the unrotated defining box in the existing (x, y_up) convention
     """
     if image is None or not hasattr(image, 'shape'):
         return None, None, None
@@ -1205,7 +1369,7 @@ def cordConversion_normalized_to_pixel(image, item):
         offset_y   = float(rect['Offset']['Y']['Value'])   # normalized (Y up)
         width_n    = float(rect['Width']['Value'])         # normalized (fraction width)
         height_n   = float(rect['Height']['Value'])        # normalized (fraction height)
-        rotation_d = float(rect['Rotation']['Value'])      # degrees CCW
+        rotation_d = float(rect['Rotation']['Value'])      # degrees CCW in y-up/Fibics coordinates
     except Exception:
         return None, None, None
 
@@ -1221,21 +1385,149 @@ def cordConversion_normalized_to_pixel(image, item):
     # Unrotated corners wrt center
     corners = np.array([[-hx, -hy], [hx, -hy], [hx,  hy], [-hx,  hy]], dtype=np.float32)
 
-    # Rotate by rotation_d about center
-    theta = np.deg2rad(rotation_d)
+    # Screen Y points down, so a Fibics/y-up CCW angle has the opposite sign in
+    # OpenCV screen coordinates.
+    theta = np.deg2rad(angle_cw_yup_to_ccw_screen(rotation_d))
     c, s = np.cos(theta), np.sin(theta)
     R = np.array([[c, -s], [s,  c]], dtype=np.float32)
     rot = (corners @ R.T) + np.array([cx, cy], dtype=np.float32)  # 4x2, screen (x, y_down)
 
-    # AABB in screen pixels
-    min_x = float(np.min(rot[:, 0])); max_x = float(np.max(rot[:, 0]))
-    min_y = float(np.min(rot[:, 1])); max_y = float(np.max(rot[:, 1]))
-
-    # Convert to your (x, y_up) bbox convention
-    aabb_tl = (min_x, H - min_y)
-    aabb_br = (max_x, H - max_y)
+    # Keep width/height independent from rotation.  Using the enclosing AABB here
+    # inflated every rotated ROI; the inverse crop below needs the rectangle that
+    # existed before rotation.
+    aabb_tl = (cx - hx, H - (cy - hy))
+    aabb_br = (cx + hx, H - (cy + hy))
 
     return rot, aabb_tl, aabb_br
+
+
+def first_rectangle(jsons_geo):
+    """Return the first rectangle dict from a list/NumPy metadata payload."""
+    if jsons_geo is None:
+        return None
+    if isinstance(jsons_geo, np.ndarray):
+        jsons_geo = jsons_geo.tolist()
+    if isinstance(jsons_geo, dict):
+        jsons_geo = [jsons_geo]
+    for item in jsons_geo:
+        if isinstance(item, dict) and isinstance(item.get("Rectangle"), dict):
+            return item["Rectangle"]
+    return None
+
+
+def normalized_rotation_to_image_rotation(rotation_deg):
+    """Convert Fibics/y-up rotation to OpenCV's y-down image convention."""
+    return angle_cw_yup_to_ccw_screen(float(rotation_deg))
+
+
+def autofocus_profile_from_selection(selection, roi_image_shape):
+    """Convert a selected crop rectangle into ROI-local fractional geometry."""
+    if not selection or not roi_image_shape or len(roi_image_shape) < 2:
+        return None
+    image_h, image_w = roi_image_shape[:2]
+    if image_w <= 0 or image_h <= 0:
+        return None
+    x, y, w, h = [float(v) for v in selection]
+    x = min(max(0.0, x), float(image_w))
+    y = min(max(0.0, y), float(image_h))
+    w = min(max(0.0, w), float(image_w) - x)
+    h = min(max(0.0, h), float(image_h) - y)
+    if w <= 0 or h <= 0:
+        return None
+    return {
+        "version": 1,
+        "roi_index": 0,
+        "coordinate_system": "roi_local_fraction_y_up",
+        "offset_x_fraction": ((x + 0.5 * w) / float(image_w)) - 0.5,
+        "offset_y_fraction": 0.5 - ((y + 0.5 * h) / float(image_h)),
+        "width_fraction": w / float(image_w),
+        "height_fraction": h / float(image_h),
+        "reference_roi_size_px": [int(image_w), int(image_h)],
+        "selected_at": datetime.now().isoformat(),
+    }
+
+
+def prompt_and_save_autofocus_region(rectified_roi, logger):
+    """Show the dedicated AF popup and persist its ROI-local geometry."""
+    af_selection = select_autofocus_bbox(rectified_roi)
+    af_profile = autofocus_profile_from_selection(af_selection, rectified_roi.shape)
+    if af_profile is None:
+        af_profile = {
+            "version": 1,
+            "roi_index": 0,
+            "coordinate_system": "roi_local_fraction_y_up",
+            "offset_x_fraction": 0.0,
+            "offset_y_fraction": 0.0,
+            "width_fraction": 1.0,
+            "height_fraction": 1.0,
+            "reference_roi_size_px": [int(rectified_roi.shape[1]), int(rectified_roi.shape[0])],
+            "selected_at": datetime.now().isoformat(),
+            "selection_cancelled": True,
+        }
+        logger.log("Autofocus selection was cancelled; using the complete ROI.", level="WARN")
+    if not write_autofocus_region(af_profile):
+        logger.log("Could not persist the autofocus region.", level="ERROR")
+        return False
+    return True
+
+
+def autofocus_rectangle_normalized(jsons_geo, profile=None):
+    """Map the saved ROI-local AF rectangle onto a matched overview ROI."""
+    rect = first_rectangle(jsons_geo)
+    if rect is None:
+        return None
+    if profile is None:
+        profile = read_autofocus_region()
+    if not profile:
+        return None
+
+    try:
+        roi_x = float(rect["Offset"]["X"]["Value"])
+        roi_y = float(rect["Offset"]["Y"]["Value"])
+        roi_w = abs(float(rect["Width"]["Value"]))
+        roi_h = abs(float(rect["Height"]["Value"]))
+        roi_rot = float(rect["Rotation"]["Value"]) % 360.0
+        local_x = float(profile["offset_x_fraction"]) * roi_w
+        local_y = float(profile["offset_y_fraction"]) * roi_h
+        width = min(roi_w, max(1e-9, float(profile["width_fraction"]) * roi_w))
+        height = min(roi_h, max(1e-9, float(profile["height_fraction"]) * roi_h))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+    theta = np.deg2rad(roi_rot)
+    c, s = np.cos(theta), np.sin(theta)
+    return {
+        "offset_x": roi_x + local_x * c - local_y * s,
+        "offset_y": roi_y + local_x * s + local_y * c,
+        "width": width,
+        "height": height,
+        "rotation_deg": roi_rot,
+    }
+
+
+def autofocus_rectangle_real(jsons_geo, logger=None):
+    """Return the current AF rectangle in micrometres relative to overview centre."""
+    mapped = autofocus_rectangle_normalized(jsons_geo)
+    if mapped is None:
+        if logger:
+            logger.log("No saved ROI-relative autofocus area; using default AF geometry.", level="WARN")
+        return None
+    result = {
+        "offset_x_um": mapped["offset_x"] * float(FOVO),
+        "offset_y_um": mapped["offset_y"] * float(FOVO),
+        "width_um": mapped["width"] * float(FOVO),
+        "height_um": mapped["height"] * float(FOVO),
+        "rotation_deg": mapped["rotation_deg"],
+    }
+    if logger:
+        logger.log(
+            "Mapped autofocus area to current ROI: "
+            f"offset=({result['offset_x_um']:.3f}, {result['offset_y_um']:.3f}) um, "
+            f"size={result['width_um']:.3f}x{result['height_um']:.3f} um, "
+            f"rotation={result['rotation_deg']:.2f} deg.",
+            level="INFO"
+        )
+    return result
 
 
 def build_mosaic_tiles_real(cx, cy, w, h, rot_deg, split_x, split_y, logger=None):
@@ -1306,12 +1598,6 @@ def get_mosaic_splits():
 
     split_x = int(UI_PARAMS.get("mosaic_split_x", DEFAULT_MOSAIC_SPLIT_X))
     split_y = int(UI_PARAMS.get("mosaic_split_y", DEFAULT_MOSAIC_SPLIT_Y))
-
-    # Current rollout is a 2x2 grid. If an old params file still has 0,0,
-    # promote it to the default instead of silently disabling mosaic.
-    if split_x <= 0 and split_y <= 0:
-        split_x = DEFAULT_MOSAIC_SPLIT_X
-        split_y = DEFAULT_MOSAIC_SPLIT_Y
 
     return max(0, split_x), max(0, split_y)
 
@@ -1431,10 +1717,11 @@ def handle_pre_overview_grabimage_callback(logger):
         return False
 
     clear_pre_overview_reposition_state()
-    logger.log("Overview image acquired after test reposition; issuing autofocus JSON.", level="INFO")
-    RUN_AF_JSON = generate_run_af_json()
-    print(json.dumps(RUN_AF_JSON, indent=4))
-    return True
+    logger.log(
+        "Overview image acquired after test reposition; resuming ROI preparation before autofocus.",
+        level="INFO"
+    )
+    return False
 
 
 def build_centered_tile_roi_json(tile):
@@ -1446,9 +1733,25 @@ def build_centered_tile_roi_json(tile):
     tile_h = float(tile["tile_h_um"])
     tile_rot = float(tile["tile_rot_deg"])
 
+    profile = read_autofocus_region()
+    if profile:
+        local_x = float(profile.get("offset_x_fraction", 0.0)) * tile_w
+        local_y = float(profile.get("offset_y_fraction", 0.0)) * tile_h
+        theta = np.deg2rad(tile_rot)
+        c, s = np.cos(theta), np.sin(theta)
+        shiftx = local_x * c - local_y * s
+        shifty = local_x * s + local_y * c
+        af_w = max(1e-6, min(tile_w, float(profile.get("width_fraction", 1.0)) * tile_w))
+        af_h = max(1e-6, min(tile_h, float(profile.get("height_fraction", 1.0)) * tile_h))
+    else:
+        shiftx = 0.0
+        shifty = 0.0
+        af_w = tile_w
+        af_h = tile_h
+
     af_off = bool(UI_PARAMS.get("af_off_area", False))
-    shiftx = (2.0 * tile_w) if af_off else 0.0
-    shifty = 0.0
+    if af_off:
+        shiftx += 2.0 * af_w
 
     return {
         "Status": {
@@ -1466,8 +1769,8 @@ def build_centered_tile_roi_json(tile):
                                 "X": {"Unit": "um", "Value": shiftx},
                                 "Y": {"Unit": "um", "Value": shifty}
                             },
-                            "Width": {"Unit": "um", "Value": tile_w},
-                            "Height": {"Unit": "um", "Value": tile_h},
+                            "Width": {"Unit": "um", "Value": af_w},
+                            "Height": {"Unit": "um", "Value": af_h},
                             "Rotation": {"Unit": "deg", "Value": tile_rot}
                         }
                     },
@@ -1477,8 +1780,8 @@ def build_centered_tile_roi_json(tile):
                                 "X": {"Unit": "um", "Value": shiftx},
                                 "Y": {"Unit": "um", "Value": shifty}
                             },
-                            "Width": {"Unit": "um", "Value": tile_w},
-                            "Height": {"Unit": "um", "Value": tile_h},
+                            "Width": {"Unit": "um", "Value": af_w},
+                            "Height": {"Unit": "um", "Value": af_h},
                             "Rotation": {"Unit": "deg", "Value": tile_rot}
                         }
                     }
@@ -1553,6 +1856,14 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
     tiles_payload = []
     for idx, (roi_index, row, col, tile) in enumerate(all_tiles):
         tile_cx_um, tile_cy_um, tile_w_um, tile_h_um, tile_rot_deg = tile
+        roi_cx_um, roi_cy_um, roi_w_um, roi_h_um, roi_rot_deg = rects[roi_index]
+        theta = np.deg2rad(float(roi_rot_deg))
+        c, s = np.cos(theta), np.sin(theta)
+        dx = tile_cx_um - roi_cx_um
+        dy = tile_cy_um - roi_cy_um
+        # Inverse rotation: local coordinates inside the straightened ROI.
+        local_x_um = dx * c + dy * s
+        local_y_um = -dx * s + dy * c
         sx_m = base_x_m + (tile_cx_um * 1e-6)
         sy_m = base_y_m + (tile_cy_um * 1e-6)
         tiles_payload.append({
@@ -1565,6 +1876,10 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
             "tile_w_um": float(tile_w_um),
             "tile_h_um": float(tile_h_um),
             "tile_rot_deg": float(tile_rot_deg),
+            "tile_local_x_um": float(local_x_um),
+            "tile_local_y_um": float(local_y_um),
+            "roi_width_um": float(roi_w_um),
+            "roi_height_um": float(roi_h_um),
             "stage_x_m": float(sx_m),
             "stage_y_m": float(sy_m)
         })
@@ -1573,8 +1888,7 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
     os.makedirs(sec_dir, exist_ok=True)
     manifest_path = os.path.join(sec_dir, "tile_manifest.json")
     try:
-        with open(manifest_path, "w") as f:
-            json.dump({
+        write_json_atomic(manifest_path, {
                 "section_number": int(section_number),
                 "created": datetime.now().isoformat(),
                 "split_x": split_x,
@@ -1586,7 +1900,7 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
                 "base_stage_x_m": base_x_m,
                 "base_stage_y_m": base_y_m,
                 "tiles": tiles_payload
-            }, f, indent=2)
+            })
     except Exception as e:
         logger.log(f"Could not write tile manifest: {e}", level="WARN")
 
@@ -1598,6 +1912,7 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
         "tile_count": len(tiles_payload),
         "cols": cols,
         "rows": rows,
+        "roi_count": len(rects),
         "expected_pixel_count": int(PIXELCR),
         "tiles": tiles_payload,
         "section_output_dir": sec_dir,
@@ -1698,7 +2013,15 @@ def cordConversion_normalized_to_real(jsons_geo, fov_real):
     if af_base is None:
         return None, None
 
-    af_x, af_y, af_w, af_h, af_rot = af_base
+    mapped_af = autofocus_rectangle_real(jsons_geo)
+    if mapped_af is not None:
+        af_x = mapped_af["offset_x_um"]
+        af_y = mapped_af["offset_y_um"]
+        af_w = mapped_af["width_um"]
+        af_h = mapped_af["height_um"]
+        af_rot = mapped_af["rotation_deg"]
+    else:
+        af_x, af_y, af_w, af_h, af_rot = af_base
 
     af_off = bool(UI_PARAMS.get("af_off_area", False))
     shiftx = (2.0 * af_w) if af_off else 0.0
@@ -1789,27 +2112,45 @@ def process_first_image(image_path, img_name, output_folder, section_number, log
     tmp_json = []
     Normalize_Scale(tmp_json, rois, scaling_factors)
     
-    # handles rectangle without rotation, only handles one. error chec that
-    for item in tmp_json:
-        # Check if the current dictionary has a 'Rectangle' key
-        rot, top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
-        if top_left is None:
-            continue
+    rectangles = [item for item in tmp_json if isinstance(item, dict) and "Rectangle" in item]
+    if not rectangles:
+        logger.log("The initial ROI must be a rectangle.", level="ERROR")
+        return []
+    if len(rectangles) > 1:
+        logger.log("Multiple rectangles were selected; matching and autofocus use the first ROI.", level="WARN")
 
-        # keypoints, descriptors = perform_sift_ROI(image, top_left, bottom_right)
-        cropped_image = crop_rotated_from_yup(image, top_left, bottom_right, 0, logger=logger)
+    item = rectangles[0]
+    rot, top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
+    image_rotation_deg = normalized_rotation_to_image_rotation(item["Rectangle"]["Rotation"]["Value"])
+    cropped_image = crop_rotated_from_yup(
+        image, top_left, bottom_right, image_rotation_deg, logger=logger
+    )
+    if cropped_image is None:
+        logger.log("Failed to inverse-rotate the initial ROI.", level="ERROR")
+        return []
 
-        logger.log("Drawing Image with Matched Box.", level="INFO")
-        poly = rot if rot is not None else rotated_poly_from_aabb_yup(image, top_left, bottom_right, 0.0)
-        draw_overlay(image, f"BB_{section_number}", [poly], section_number=section_number, logger=logger)
-        draw_overlay(cropped_image, "Cropped Image", logger=logger)
+    logger.log("Drawing image with selected box.", level="INFO")
+    poly = rot if rot is not None else rotated_poly_from_aabb_yup(
+        image, top_left, bottom_right, image_rotation_deg
+    )
+    draw_overlay(image, f"BB_{section_number}", [poly], section_number=section_number, logger=logger)
 
-        cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
-        cv2.imwrite(cropped_path, cropped_image)
-        # Assumes user does not select out of bounds region for first image
-        save_features(image_path, cropped_path, (top_left, bottom_right), tmp_json, os.path.join(output_folder, f"metadata_{img_name}"))
-    
-    return tmp_json
+    cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
+    if not cv2.imwrite(cropped_path, cropped_image):
+        logger.log(f"Could not save initial cropped template at {cropped_path}.", level="ERROR")
+        return []
+    save_straightened_image(cropped_image, section_number, logger=logger)
+
+    if not prompt_and_save_autofocus_region(cropped_image, logger):
+        return []
+
+    # Save only the supported primary rectangle, matching the single-ROI workflow.
+    primary_json = [item]
+    save_features(
+        image_path, cropped_path, (top_left, bottom_right), primary_json,
+        os.path.join(output_folder, f"metadata_{img_name}")
+    )
+    return primary_json
 
 
 def add_buffer_to_template(image, vertical_buffer, horizontal_buffer, top_left, bottom_right):
@@ -2230,6 +2571,105 @@ def rotated_poly_from_aabb_yup(image, tl_yup, br_yup, rotation_deg):
     return rot
 
 
+def transform_rotated_roi_by_affine(prev_image, current_image, prev_roi, prev_rotation_deg, matrix):
+    """
+    Transform the previous ROI through a full-overview affine.
+
+    Unlike template matching, the affine source is the entire previous image;
+    therefore the ROI's own four corners must be transformed explicitly.
+    Returns the unrotated defining box, absolute image rotation, and polygon.
+    """
+    if matrix is None or np.asarray(matrix).shape != (2, 3):
+        return None
+    source_poly = rotated_poly_from_aabb_yup(
+        prev_image, prev_roi[0], prev_roi[1], prev_rotation_deg
+    ).astype(np.float64)
+    homogeneous = np.hstack([source_poly, np.ones((4, 1), dtype=np.float64)])
+    transformed = homogeneous @ np.asarray(matrix, dtype=np.float64).T
+
+    top_vector = transformed[1] - transformed[0]
+    left_vector = transformed[3] - transformed[0]
+    width = float(np.linalg.norm(top_vector))
+    height = float(np.linalg.norm(left_vector))
+    if not np.isfinite(transformed).all() or width < 1.0 or height < 1.0:
+        return None
+
+    center_x, center_y_screen = np.mean(transformed, axis=0)
+    current_h = current_image.shape[0]
+    center_y_up = float(current_h) - float(center_y_screen)
+    tl = (float(center_x) - 0.5 * width, center_y_up + 0.5 * height)
+    br = (float(center_x) + 0.5 * width, center_y_up - 0.5 * height)
+    rotation_deg = normalize_angle_deg(np.degrees(np.arctan2(top_vector[1], top_vector[0])))
+    return tl, br, rotation_deg, transformed.astype(np.float32)
+
+
+def full_overview_matching(prev_full_img, current_full_img, prev_roi, prev_rotation_deg,
+                           section_number, logger):
+    """Match complete consecutive overview images and carry the old ROI through."""
+    scale = float(UI_PARAMS.get("full_overview_scale", 0.5))
+    scale = min(1.0, max(0.05, scale))
+    _, _, _, _, data, matrix = stitch_images(
+        prev_full_img,
+        current_full_img,
+        "FULL_OVERVIEW",
+        prev_roi,
+        scale,
+        FEATURE_DETECTOR,
+        logger,
+        section_number,
+        SIFT_params=SIFT_PARAMS if FEATURE_DETECTOR == "SIFT" else None,
+    )
+    if matrix is None:
+        return None, None, 0.0, False
+
+    transformed = transform_rotated_roi_by_affine(
+        prev_full_img, current_full_img, prev_roi, prev_rotation_deg, matrix
+    )
+    if transformed is None:
+        logger.log("Full-overview affine produced an invalid ROI.", level="WARN")
+        return None, None, 0.0, False
+
+    top_left, bottom_right, new_rotation_deg, poly = transformed
+    old_w = float(prev_roi[1][0] - prev_roi[0][0])
+    old_h = float(prev_roi[0][1] - prev_roi[1][1])
+    new_w = float(bottom_right[0] - top_left[0])
+    new_h = float(top_left[1] - bottom_right[1])
+    good_match = bounding_box_proportion_check(old_w, old_h, new_w, new_h, logger)
+
+    inlier_count = int(data.get("Inlier Count", 0))
+    inlier_ratio = float(data.get("Inlier Ratio", 0.0))
+    if inlier_count < 5 or inlier_ratio < 0.01:
+        good_match = False
+        logger.log(
+            f"Full-overview match rejected: {inlier_count} inliers, ratio={inlier_ratio:.4f}.",
+            level="WARN"
+        )
+
+    h, w = current_full_img.shape[:2]
+    center_x = 0.5 * (top_left[0] + bottom_right[0])
+    center_y_up = 0.5 * (top_left[1] + bottom_right[1])
+    if center_x < 0 or center_x >= w or center_y_up < 0 or center_y_up >= h:
+        good_match = False
+        logger.log("Full-overview match placed the ROI centre outside the current image.", level="WARN")
+
+    top_left, bottom_right = clamp_and_harden(
+        current_full_img, top_left, bottom_right, min_px=1.0
+    )
+    draw_overlay(
+        current_full_img,
+        "FULL_OVERVIEW_TRANSFORMED_ROI",
+        [poly],
+        section_number=section_number,
+        logger=logger,
+    )
+    logger.log(
+        f"Full-overview ROI transform: rotation={new_rotation_deg:.2f} deg, "
+        f"good_match={good_match}.",
+        level="INFO"
+    )
+    return top_left, bottom_right, new_rotation_deg, bool(good_match)
+
+
 def _match_current_from_metadata(metadata_path, current_full_img, section_number, logger):
     """
     Run template matching for current image using one historical metadata file.
@@ -2244,7 +2684,9 @@ def _match_current_from_metadata(metadata_path, current_full_img, section_number
     prev_rot_deg = 0.0
     if isinstance(prev_jsons, np.ndarray) and len(prev_jsons) > 0 and 'Rectangle' in prev_jsons.item(0):
         try:
-            prev_rot_deg = float(prev_jsons.item(0)['Rectangle']['Rotation']['Value'])
+            prev_rot_deg = normalized_rotation_to_image_rotation(
+                float(prev_jsons.item(0)['Rectangle']['Rotation']['Value'])
+            )
         except Exception:
             prev_rot_deg = 0.0
 
@@ -2255,14 +2697,32 @@ def _match_current_from_metadata(metadata_path, current_full_img, section_number
         return None
 
     stage_boxes = []
-    if bool(UI_PARAMS.get("use_pyramids", False)) and int(UI_PARAMS.get("pyramid_levels", 3)) >= 2:
-        top_left, bottom_right, delta_theta, stage_boxes, good_match = progressive_template_matching(
-            prev_full_img, old_cropped_image, current_full_img, prev_roi, prev_rot_deg, section_number, logger
+    mode = str(UI_PARAMS.get("matching_mode", "roi_template")).strip().lower()
+    if mode not in ("roi_template", "full_overview", "template_then_overview"):
+        logger.log(f"Unknown matching_mode '{mode}'; using roi_template.", level="WARN")
+        mode = "roi_template"
+
+    top_left = bottom_right = None
+    new_rotation_deg = 0.0
+    good_match = False
+
+    if mode in ("roi_template", "template_then_overview"):
+        if bool(UI_PARAMS.get("use_pyramids", False)) and int(UI_PARAMS.get("pyramid_levels", 3)) >= 2:
+            top_left, bottom_right, new_rotation_deg, stage_boxes, good_match = progressive_template_matching(
+                prev_full_img, old_cropped_image, current_full_img, prev_roi, prev_rot_deg, section_number, logger
+            )
+        else:
+            top_left, bottom_right, new_rotation_deg, good_match = template_matching(
+                old_cropped_image, current_full_img, prev_roi, section_number, logger
+            )
+
+    if mode == "full_overview" or (mode == "template_then_overview" and not good_match):
+        if mode == "template_then_overview":
+            logger.log("ROI-template match was rejected; trying full-overview matching.", level="INFO")
+        top_left, bottom_right, new_rotation_deg, good_match = full_overview_matching(
+            prev_full_img, current_full_img, prev_roi, prev_rot_deg, section_number, logger
         )
-    else:
-        top_left, bottom_right, delta_theta, good_match = template_matching(
-            old_cropped_image, current_full_img, prev_roi, section_number, logger
-        )
+        stage_boxes = []
 
     if top_left is None or bottom_right is None:
         return None
@@ -2271,7 +2731,7 @@ def _match_current_from_metadata(metadata_path, current_full_img, section_number
     return {
         "top_left": top_left,
         "bottom_right": bottom_right,
-        "delta_theta": float(delta_theta),
+        "new_rotation_deg": float(new_rotation_deg),
         "stage_boxes": stage_boxes,
         "prev_rot_deg": float(prev_rot_deg),
         "good_match": bool(good_match),
@@ -2283,7 +2743,7 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
     Process subsequent images using template matching with fallback lookback.
     Returns (jsons, matched_ok).
     """
-    npz_files = sorted([f for f in os.listdir(output_folder) if f.startswith('metadata_') and f.endswith('.npz')])
+    npz_files = metadata_files(output_folder)
     if not npz_files:
         logger.log("No previous metadata found.", level="WARN")
         return [], False
@@ -2319,12 +2779,12 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
 
     top_left = selected["top_left"]
     bottom_right = selected["bottom_right"]
-    delta_theta = selected["delta_theta"]
+    new_rot_deg = selected["new_rotation_deg"]
     stage_boxes = selected["stage_boxes"]
     prev_rot_deg = selected["prev_rot_deg"]
 
     logger.log("Drawing Image with Matched Box.", level="INFO")
-    new_rot_deg = (delta_theta) % 360.0
+    new_rot_deg = normalize_angle_deg(new_rot_deg)
 
     # --- Build QA overlay: all pyramid stage boxes + final ROI box on the SAME image ---
     qa_polys = []
@@ -2353,7 +2813,7 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
     # cbottom_right = closest_valid_point(image, bottom_right)
 
     # Splice number of rows by y value of points. Splice number of columns by x value of points.
-    logger.log(f"Prev rotation: {prev_rot_deg:.2f} deg, New rotation: {delta_theta:.2f} deg, New: {new_rot_deg:.2f} deg")
+    logger.log(f"Previous image rotation: {prev_rot_deg:.2f} deg; current image rotation: {new_rot_deg:.2f} deg")
 
     # compare_imgs(old_cropped_image, cropped_image)
     # ssim_hm = ssim_test(old_cropped_image, image, top_left, bottom_right)
@@ -2377,7 +2837,10 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
     jsons = cordConversion_pixel_to_normalized(image, top_left, bottom_right, new_rot_deg)
 
     cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
-    cv2.imwrite(cropped_path, cropped_image)
+    if not cv2.imwrite(cropped_path, cropped_image):
+        logger.log(f"Could not save cropped template at {cropped_path}.", level="ERROR")
+        return [], False
+    save_straightened_image(cropped_image, section_number, logger=logger)
     save_features(image_path, cropped_path, (top_left, bottom_right), jsons, os.path.join(output_folder, f"metadata_{img_name}"))
 
     for item in jsons:
@@ -2395,6 +2858,86 @@ def dir_size(path):
     return len(os.listdir(path))
 
 
+def numbered_files(folder, prefix, suffix):
+    """Return matching filenames sorted by their numeric section, not text order."""
+    if not os.path.isdir(folder):
+        return []
+    pattern = re.compile(rf"^{re.escape(prefix)}(\d+).*{re.escape(suffix)}$", re.IGNORECASE)
+    found = []
+    for filename in os.listdir(folder):
+        match = pattern.match(filename)
+        if match:
+            found.append((int(match.group(1)), filename))
+    return [filename for _, filename in sorted(found, key=lambda item: (item[0], item[1]))]
+
+
+def metadata_files(output_folder):
+    return numbered_files(output_folder, "metadata_overview_", ".npz")
+
+
+def overview_files(folder):
+    return numbered_files(folder, "overview_", ".tif")
+
+
+def next_section_number(output_folder):
+    files = metadata_files(output_folder)
+    if not files:
+        return 1
+    match = re.match(r"^metadata_overview_(\d+)", files[-1], re.IGNORECASE)
+    return (int(match.group(1)) + 1) if match else (len(files) + 1)
+
+
+def prepare_overview_section(image, section_number, overview_folder, output_folder, logger):
+    """Save an overview, select/match its ROI, and persist callback context."""
+    image = normalize_image_for_tiff(image)
+    overview_path = os.path.join(overview_folder, f"overview_{int(section_number)}.tif")
+    if not cv2.imwrite(overview_path, image):
+        logger.log(f"Could not save overview image at {overview_path}.", level="ERROR")
+        return [], False
+
+    image_name = os.path.basename(overview_path)
+    if not metadata_files(output_folder):
+        jsons_geo = process_first_image(
+            overview_path, image_name, output_folder, section_number, logger
+        )
+        matched_ok = bool(jsons_geo)
+    else:
+        jsons_geo, matched_ok = process_next_image(
+            overview_path, image_name, output_folder, section_number, logger
+        )
+
+    if not matched_ok:
+        return [], False
+
+    # Supports the monitor's "Reselect Autofocus Area" action without requiring
+    # metadata deletion: the next prepared overview reopens the popup on the
+    # freshly matched, straightened ROI.
+    if read_autofocus_region() is None:
+        rect = first_rectangle(jsons_geo)
+        if rect is None:
+            logger.log("Cannot select autofocus area without a rectangular ROI.", level="ERROR")
+            return [], False
+        item = {"Rectangle": rect}
+        _, top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
+        image_rotation = normalized_rotation_to_image_rotation(rect["Rotation"]["Value"])
+        rectified = crop_rotated_from_yup(
+            image, top_left, bottom_right, image_rotation, logger=logger
+        )
+        if rectified is None or not prompt_and_save_autofocus_region(rectified, logger):
+            return [], False
+
+    context = {
+        "section_number": int(section_number),
+        "overview_path": overview_path,
+        "roi_geometries": jsons_geo,
+        "prepared_at": datetime.now().isoformat(),
+    }
+    if not write_section_context(context):
+        logger.log("Could not persist the prepared section context.", level="ERROR")
+        return [], False
+    return jsons_geo, True
+
+
 def get_image_from_DMS(acqId, logger):
     global G_CLIENT_ID
 
@@ -2409,12 +2952,10 @@ def get_image_from_DMS(acqId, logger):
             if buffer is None:
                 print(f'ERROR: Could not get image buffer for name="Pic" acquisitionId="{acqId}"') # changed
                 return []
-            # Convert buffer to PIL Image
-            imageSize = buffer.shape
-            image = Image.frombuffer(mode='L', size=imageSize, data=buffer)
-
             logger.log("got image")
-            return image
+            # RhDmsUtils already returns (height, width).  Passing that tuple to
+            # PIL as (width, height) transposed every non-square mosaic tile.
+            return np.asarray(buffer)
 
     except grpc.RpcError as e:
         Rh.handle_gRPC_error(e)
@@ -2531,17 +3072,21 @@ def handle_matching_failure_response(logger):
 
 def fetch_image_array_from_dms(image_id, logger):
     """
-    Fetch image by DMS id and return as numpy array in HxWx1 layout.
+    Fetch image by DMS id and return a contiguous numpy array in HxW layout.
     Returns None on failure.
     """
     if image_id == "":
         return None
     img = get_image_from_DMS(image_id, logger)
-    if img is None or img == []:
+    if img is None or (isinstance(img, (list, tuple)) and len(img) == 0):
         return None
     try:
-        imageii = np.array(img)
-        return imageii.reshape(imageii.shape[1], imageii.shape[0], -1)
+        imageii = np.asarray(img)
+        if imageii.ndim == 3 and imageii.shape[2] == 1:
+            imageii = imageii[:, :, 0]
+        if imageii.ndim not in (2, 3):
+            return None
+        return np.ascontiguousarray(imageii)
     except Exception:
         return None
 
@@ -2614,8 +3159,7 @@ def persist_tile_manifest(state, logger=None):
         return
 
     try:
-        with open(manifest_path, "w") as f:
-            json.dump({
+        write_json_atomic(manifest_path, {
                 "section_number": int(state.get("section_number", 0)),
                 "created": state.get("created"),
                 "updated": datetime.now().isoformat(),
@@ -2623,12 +3167,14 @@ def persist_tile_manifest(state, logger=None):
                 "split_y": int(state.get("rows", 1)) - 1,
                 "cols": int(state.get("cols", 1)),
                 "rows": int(state.get("rows", 1)),
+                "roi_count": int(state.get("roi_count", 1)),
                 "tile_count": int(state.get("tile_count", len(state.get("tiles", [])))),
                 "expected_pixel_count": int(state.get("expected_pixel_count", 0)),
                 "contact_sheet_path": state.get("contact_sheet_path"),
                 "contact_sheet_shape": state.get("contact_sheet_shape"),
+                "mosaic_paths": state.get("mosaic_paths", []),
                 "tiles": state.get("tiles", [])
-            }, f, indent=2)
+            })
     except Exception as e:
         if logger:
             logger.log(f"Could not update tile manifest: {e}", level="WARN")
@@ -2667,55 +3213,135 @@ def save_tile_image_and_update_state(state, tile_index, imagei, logger):
     return True
 
 
+def _pad_image_to(image, target_h, target_w):
+    """Pad only the bottom/right edges, preserving TIFF dtype and channels."""
+    h, w = image.shape[:2]
+    return cv2.copyMakeBorder(
+        image,
+        0, max(0, int(target_h) - h),
+        0, max(0, int(target_w) - w),
+        borderType=cv2.BORDER_CONSTANT,
+        value=0,
+    )
+
+
+def _trim_mosaic_overlap(tile, image, rows, cols):
+    """Remove half of every shared overlap so pixels occur once in the mosaic."""
+    row = int(tile["row"])
+    col = int(tile["col"])
+    h, w = image.shape[:2]
+    tile_w_um = float(tile.get("tile_w_um", 0.0))
+    tile_h_um = float(tile.get("tile_h_um", 0.0))
+    roi_w_um = float(tile.get("roi_width_um", tile_w_um))
+    roi_h_um = float(tile.get("roi_height_um", tile_h_um))
+
+    overlap_x_um = 0.0 if cols <= 1 else max(0.0, (cols * tile_w_um - roi_w_um) / (cols - 1))
+    overlap_y_um = 0.0 if rows <= 1 else max(0.0, (rows * tile_h_um - roi_h_um) / (rows - 1))
+    overlap_x_px = min(max(0, w - 1), int(round((overlap_x_um / max(tile_w_um, 1e-12)) * w)))
+    overlap_y_px = min(max(0, h - 1), int(round((overlap_y_um / max(tile_h_um, 1e-12)) * h)))
+
+    left = overlap_x_px // 2 if col > 0 else 0
+    right = overlap_x_px - overlap_x_px // 2 if col < cols - 1 else 0
+    top = overlap_y_px // 2 if row > 0 else 0
+    bottom = overlap_y_px - overlap_y_px // 2 if row < rows - 1 else 0
+    return image[top:h - bottom if bottom else h, left:w - right if right else w]
+
+
+def _assemble_one_roi_mosaic(loaded, rows, cols, logger, roi_index):
+    by_position = {}
+    for tile, image in loaded:
+        position = (int(tile.get("row", -1)), int(tile.get("col", -1)))
+        if position in by_position:
+            logger.log(f"ROI {roi_index + 1}: duplicate tile position {position}.", level="ERROR")
+            return None
+        by_position[position] = (tile, image)
+
+    expected = {(r, c) for r in range(rows) for c in range(cols)}
+    if set(by_position) != expected:
+        missing = sorted(expected - set(by_position))
+        extra = sorted(set(by_position) - expected)
+        logger.log(
+            f"ROI {roi_index + 1}: invalid tile grid; missing={missing}, extra={extra}.",
+            level="ERROR"
+        )
+        return None
+
+    row_images = []
+    for row in range(rows):
+        pieces = []
+        for col in range(cols):
+            tile, image = by_position[(row, col)]
+            pieces.append(_trim_mosaic_overlap(tile, image, rows, cols))
+        max_h = max(piece.shape[0] for piece in pieces)
+        pieces = [_pad_image_to(piece, max_h, piece.shape[1]) for piece in pieces]
+        row_images.append(cv2.hconcat(pieces))
+
+    max_w = max(row_image.shape[1] for row_image in row_images)
+    row_images = [_pad_image_to(row_image, row_image.shape[0], max_w) for row_image in row_images]
+    return cv2.vconcat(row_images)
+
+
 def write_tile_contact_sheet(state, aq_output_folder, logger):
+    """Assemble and save overlap-corrected section mosaics from every tile."""
     tiles = state.get("tiles", [])
     rows = int(state.get("rows", 1))
     cols = int(state.get("cols", 1))
     section_number = int(state.get("section_number", 0))
-    if rows <= 0 or cols <= 0 or len(tiles) == 0:
+    if rows <= 0 or cols <= 0 or not tiles:
         return None
 
-    loaded = []
+    seen_indices = set()
+    grouped = {}
     for tile in tiles:
+        tile_index = int(tile.get("tile_index", -1))
+        if tile_index < 0 or tile_index in seen_indices:
+            logger.log(f"Invalid or duplicate tile_index={tile_index} in mosaic state.", level="ERROR")
+            return None
+        seen_indices.add(tile_index)
         image_path = tile.get("image_path")
         if not image_path or not os.path.exists(image_path):
-            logger.log(f"Cannot build tile contact sheet; missing tile image {image_path}", level="ERROR")
+            logger.log(f"Cannot build mosaic; missing tile image {image_path}", level="ERROR")
             return None
-        img = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
-        if img is None:
-            logger.log(f"Cannot build tile contact sheet; failed to read {image_path}", level="ERROR")
+        image = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
+        if image is None:
+            logger.log(f"Cannot build mosaic; failed to read {image_path}", level="ERROR")
             return None
-        loaded.append((tile, img))
+        roi_index = int(tile.get("roi_index", 0))
+        grouped.setdefault(roi_index, []).append((tile, image))
 
-    first_h, first_w = loaded[0][1].shape[:2]
-    if any(img.shape[:2] != (first_h, first_w) for _, img in loaded):
-        logger.log("Cannot build tile contact sheet; tile image sizes differ.", level="ERROR")
-        return None
+    os.makedirs(aq_output_folder, exist_ok=True)
+    mosaic_paths = []
+    primary_path = None
+    primary_mosaic = None
+    for roi_index in sorted(grouped):
+        mosaic = _assemble_one_roi_mosaic(grouped[roi_index], rows, cols, logger, roi_index)
+        if mosaic is None:
+            return None
+        if primary_path is None:
+            out_path = os.path.join(aq_output_folder, f"acquired_{section_number}.tif")
+            primary_path = out_path
+            primary_mosaic = mosaic
+        else:
+            out_path = os.path.join(
+                aq_output_folder, f"acquired_{section_number}_roi{roi_index + 1:02d}.tif"
+            )
+        if not cv2.imwrite(out_path, mosaic):
+            logger.log(f"Failed to save complete mosaic at {out_path}", level="ERROR")
+            return None
+        mosaic_paths.append(out_path)
+        logger.log(
+            f"Saved complete ROI {roi_index + 1} mosaic: {out_path} "
+            f"({mosaic.shape[1]}x{mosaic.shape[0]} px)",
+            level="INFO"
+        )
 
-    sample = loaded[0][1]
-    if sample.ndim == 2:
-        sheet = np.zeros((rows * first_h, cols * first_w), dtype=sample.dtype)
-    else:
-        sheet = np.zeros((rows * first_h, cols * first_w, sample.shape[2]), dtype=sample.dtype)
-
-    for tile, img in loaded:
-        r = int(tile.get("row", 0))
-        c = int(tile.get("col", 0))
-        y0 = r * first_h
-        x0 = c * first_w
-        sheet[y0:y0 + first_h, x0:x0 + first_w] = img
-
-    out_path = os.path.join(aq_output_folder, f"acquired_{section_number}.tif")
-    if not cv2.imwrite(out_path, sheet):
-        logger.log(f"Failed to save tile contact sheet at {out_path}", level="ERROR")
-        return None
-
-    state["contact_sheet_path"] = out_path
-    state["contact_sheet_shape"] = list(sheet.shape)
+    state["contact_sheet_path"] = primary_path
+    state["contact_sheet_shape"] = list(primary_mosaic.shape)
+    state["mosaic_paths"] = mosaic_paths
     write_tile_state(state)
     persist_tile_manifest(state, logger)
-    logger.log(f"Saved tile contact sheet: {out_path} ({sheet.shape[1]}x{sheet.shape[0]} px)", level="INFO")
-    return out_path
+    save_straightened_image(primary_mosaic, section_number, logger=logger)
+    return primary_path
 
 
 def handle_active_tile_loop(previous_state, image_id, iteration, logger, output_folder, aq_output_folder):
@@ -2809,10 +3435,11 @@ def handle_active_tile_loop(previous_state, image_id, iteration, logger, output_
             cnt = read_stig_counter()
             write_stig_counter(cnt + 1)
             write_skip_counter(0)
+            clear_section_context()
             return build_finish_response()
 
         logger.log("All tiles done; section QA failed.", level="WARN")
-        npz_files = sorted([f for f in os.listdir(output_folder) if f.startswith('metadata_') and f.endswith('.npz')])
+        npz_files = metadata_files(output_folder)
         if not npz_files:
             return build_fail_beam_off_response()
         prev_metadata_file = npz_files[-1]
@@ -2845,6 +3472,8 @@ def main():
     log_output_file = f"{BASE}\\logs"
     bboxes_folder = f"{BASE}\\bbox_images"
     matches_folder = f"{BASE}\\match_images"
+    global straightened_folder
+    straightened_folder = f"{BASE}\\straightened_ROI"
     global stig_counter_path 
     stig_counter_path = f"{BASE}\\stig_counter.txt"
     global skip_counter_path
@@ -2857,6 +3486,10 @@ def main():
     tile_state_path = f"{BASE}\\tile_state.json"
     global pre_overview_reposition_state_path
     pre_overview_reposition_state_path = f"{BASE}\\pre_overview_reposition_state.json"
+    global autofocus_region_path
+    autofocus_region_path = f"{BASE}\\autofocus_region.json"
+    global section_context_path
+    section_context_path = f"{BASE}\\section_context.json"
 
 
     logger = Logger(file_name="logs.txt", log_dir= log_output_file)
@@ -2918,6 +3551,7 @@ def main():
         write_skip_counter(0)
         clear_tile_state()
         clear_pre_overview_reposition_state()
+        clear_section_context()
         return
 
     if not PRE_OVERVIEW_STAGE_TEST_ENABLED:
@@ -2960,64 +3594,63 @@ def main():
     ):
         return
     else:
-        if not image_id == "":
+        for folder in (
+            overview_folder, AQoutput_folder, output_folder, bboxes_folder,
+            matches_folder, straightened_folder
+        ):
+            os.makedirs(folder, exist_ok=True)
+
+        imagei = None
+        if image_id:
             imagei = fetch_image_array_from_dms(image_id, logger)
-            os.makedirs(overview_folder, exist_ok=True)
-            os.makedirs(AQoutput_folder, exist_ok=True)
-            os.makedirs(output_folder, exist_ok=True)
-            os.makedirs(bboxes_folder, exist_ok=True)
-            os.makedirs(matches_folder, exist_ok=True)
             if imagei is None:
                 logger.log("Image fetch failed for provided image ID.", level="ERROR")
                 return
-        else:
-            logger.log("No image ID provided.")
 
-        section_number = (dir_size(output_folder) // 2) + 1
-        logger.log(f"FOVO={FOVO} um, FOVR={FOVR} um, PIXELCO={PIXELCO}, PIXELCR={PIXELCR}, DWELLO={DWELLO}, DWELLR={DWELLR}")
+        logger.log(
+            f"FOVO={FOVO} um, FOVR={FOVR} um, PIXELCO={PIXELCO}, "
+            f"PIXELCR={PIXELCR}, DWELLO={DWELLO}, DWELLR={DWELLR}"
+        )
         if previous_state == "GrabImage" and handle_pre_overview_grabimage_callback(logger):
             return
 
-        if previous_state == "AutoFocus":
-            # Second iteration: Analyze overview image and request ROI imaging
+        context = read_section_context()
 
-            # After AF: decide whether to run Auto-Stig
-            if should_run_stig():
+        # The overview must be matched before AF so the selected, ROI-relative
+        # autofocus box can be mapped onto this section.
+        if previous_state == "GrabImage" and iteration == 1:
+            if imagei is None:
+                logger.log("The overview callback did not include an image.", level="ERROR")
+                return
+            section_number = next_section_number(output_folder)
+            jsons_geo, matched_ok = prepare_overview_section(
+                imagei, section_number, overview_folder, output_folder, logger
+            )
+            if not matched_ok:
+                clear_section_context()
+                print(json.dumps(handle_matching_failure_response(logger), indent=4))
+                return
+            write_skip_counter(0)
+            print(json.dumps(generate_run_af_json(jsons_geo, logger=logger), indent=4))
+            return
+
+        if previous_state in ("AutoFocus", "AutoStig"):
+            if not context or not context.get("roi_geometries"):
+                logger.log(
+                    "No prepared overview context was found for the autofocus callback.",
+                    level="ERROR"
+                )
+                print(json.dumps(build_fail_beam_off_response(), indent=4))
+                return
+            section_number = int(context["section_number"])
+            jsons_geo = context["roi_geometries"]
+
+            if previous_state == "AutoFocus" and should_run_stig():
                 logger.log("Auto-Stig due: issuing AS JSON.", "INFO")
-                RUN_AS_JSON = generate_run_as_json()  # uses MAX_ATTEMPTS_STIG, RANGE_STIG, STEP_SIZE_STIG
-                print(json.dumps(RUN_AS_JSON, indent=4))
-                write_stig_counter(0)  # reset cycle the moment we dispatch AS
-                return  # we’ll come back on the Auto-Stig completion state
-
-        
-            cv2.imwrite(os.path.join(overview_folder, f"overview_{section_number}.tif"), imagei)
-            overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
-
-            if not overview_images_list:
-                print("No images found in input folder.")
+                print(json.dumps(generate_run_as_json(), indent=4))
+                write_stig_counter(0)
                 return
 
-            # print("Processing first image...")
-            if dir_size(output_folder) == 0:
-                jsons_geo = process_first_image(os.path.join(overview_folder, overview_images_list[0]), overview_images_list[0], output_folder, section_number, logger)
-                matched_ok = True
-            else:
-                # TODO: make sure this actually points to the correct image
-                overview_images_list = overview_images_list[1:]  # Skip the first file
-                jsons_geo, matched_ok = process_next_image(
-                    os.path.join(overview_folder, overview_images_list[-1]),
-                    overview_images_list[-1],
-                    output_folder,
-                    section_number,
-                    logger
-                )
-
-            if not matched_ok:
-                response = handle_matching_failure_response(logger)
-                print(json.dumps(response, indent=4))
-                return
-
-            write_skip_counter(0)
             tile_start_response = maybe_initialize_tile_loop(
                 jsons_geo=jsons_geo,
                 section_number=section_number,
@@ -3028,88 +3661,43 @@ def main():
                 print(json.dumps(tile_start_response, indent=4))
                 return
 
-            fjson = cordConversion_normalized_to_real(jsons_geo, FOVO)
-            print(json.dumps(fjson, indent=4))
+            print(json.dumps(cordConversion_normalized_to_real(jsons_geo, FOVO), indent=4))
+            return
 
-        elif previous_state == "AutoStig":
-            # Same ROI imaging sequence as after AF:
-            cv2.imwrite(os.path.join(overview_folder, f"overview_{section_number}.tif"), imagei)
-            overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith("tif")])
-
-            if not overview_images_list:
-                print("No images found in input folder.")
+        if previous_state == "GrabImage" and iteration >= 2:
+            if imagei is None:
+                logger.log("The ROI imaging callback did not include an image.", level="ERROR")
                 return
-
-            if dir_size(output_folder) == 0:
-                jsons_geo = process_first_image(
-                    os.path.join(overview_folder, overview_images_list[0]),
-                    overview_images_list[0], output_folder, section_number, logger
-                )
-                matched_ok = True
-            else:
-                _ = overview_images_list[1:]
-                jsons_geo, matched_ok = process_next_image(
-                    os.path.join(overview_folder, overview_images_list[-1]),
-                    overview_images_list[-1], output_folder, section_number, logger
-                )
-
-            if not matched_ok:
-                response = handle_matching_failure_response(logger)
-                print(json.dumps(response, indent=4))
-                return
-
-            write_skip_counter(0)
-            tile_start_response = maybe_initialize_tile_loop(
-                jsons_geo=jsons_geo,
-                section_number=section_number,
-                logger=logger,
-                aq_output_folder=AQoutput_folder
+            section_number = (
+                int(context["section_number"])
+                if context else max(1, next_section_number(output_folder) - 1)
             )
-            if tile_start_response is not None:
-                print(json.dumps(tile_start_response, indent=4))
-                return
-
-            fjson = cordConversion_normalized_to_real(jsons_geo, FOVO)
-
-            print(json.dumps(fjson, indent=4))
-
-        
-        elif previous_state == "GrabImage" and iteration >= 2: 
-            # We perform QA repetitivly until we pass to next section.
-            # Further iterations: Perform QA or progressive imaging. Assume first image is in focus
-            overview_images_list = sorted([f for f in os.listdir(overview_folder) if f.lower().endswith(('tif'))])
-
             good_image_flag = handle_QA(imagei, section_number, logger)
             if good_image_flag:
-                logger.log("Allgood.")
                 response = build_finish_response()
-
-                cnt = read_stig_counter()
-                write_stig_counter(cnt + 1)
-
-                aq_path = os.path.join(AQoutput_folder, f"acquired_{section_number - 1}.tif")
-                cv2.imwrite(aq_path, imagei)
+                write_stig_counter(read_stig_counter() + 1)
+                write_skip_counter(0)
+                aq_path = os.path.join(AQoutput_folder, f"acquired_{section_number}.tif")
+                if not cv2.imwrite(aq_path, normalize_image_for_tiff(imagei)):
+                    logger.log(f"Could not save acquired ROI at {aq_path}.", level="ERROR")
+                    response = build_fail_beam_off_response()
+                else:
+                    logger.log(f"Saved acquired ROI: {aq_path}", level="INFO")
+                    clear_section_context()
             else:
-                logger.log("Something went wrong.")
-
-                npz_files = sorted([f for f in os.listdir(output_folder) if f.startswith('metadata_') and f.endswith('.npz')])
+                logger.log("ROI QA failed; requesting the same geometry again.", level="WARN")
+                npz_files = metadata_files(output_folder)
                 if not npz_files:
-                    print("No previous metadata found.")
+                    print(json.dumps(build_fail_beam_off_response(), indent=4))
                     return
-
-                prev_metadata_file = npz_files[-1]
-                full_path = os.path.join(output_folder, prev_metadata_file)
+                full_path = os.path.join(output_folder, npz_files[-1])
                 _, _, _, prev_jsons = load_features(full_path)
                 response = cordConversion_normalized_to_real(prev_jsons, FOVO)
+            print(json.dumps(response, indent=4))
+            return
 
-            print(json.dumps(response, indent=4))  # Returning JSON output
-        else:
-            logger.log("Unexpected iteration number received.")
-
-        # Move to other if statement if this works
-        if previous_state == "GrabImage" and iteration == 1:
-            RUN_AF_JSON = generate_run_af_json()
-            print(json.dumps(RUN_AF_JSON, indent=4))
+        logger.log(f"Unexpected callback state={previous_state}, iteration={iteration}.", level="WARN")
+        return
 
     logger.log("Program ended.")
 

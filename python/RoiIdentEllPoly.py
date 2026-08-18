@@ -159,8 +159,13 @@ def Normalize_Scale(json_output, rois, scaling_factors):
 
 
 def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name, testing, img_N, overview_fov_um=None):
-    global img_center, OVERVIEW_FOV_UM
+    global img_center, OVERVIEW_FOV_UM, selected_rois, selected_shapes, selected_shape
     OVERVIEW_FOV_UM = overview_fov_um
+    # This module is also used as a library.  Do not leak selections if more than
+    # one selection dialog is opened in the same Python process.
+    selected_rois.clear()
+    selected_shapes.clear()
+    selected_shape = None
     if testing == 0:
         buffer = Rh.GetAquisitionAsImageBuffer(acquisitionId=acquisitionId, dms_stub=dms_stub, clientId=clientId)
         if buffer is None:
@@ -183,7 +188,9 @@ def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name, testing, img
     img_center = (0.5, 0.5)
     resized_img_cv = resize_image_to_screen(img_cv)
     h, w = resized_img_cv.shape[:2]
-    scaling_factors = (1.0 / h, 1.0 / w)
+    # Normalize X by displayed width and Y by displayed height.  The old order
+    # only went unnoticed for square overview images.
+    scaling_factors = (1.0 / w, 1.0 / h)
     global SCREEN_W, SCREEN_H
     SCREEN_H, SCREEN_W = resized_img_cv.shape[0], resized_img_cv.shape[1]
 
@@ -225,6 +232,50 @@ def displayAcquisition_ROI(acquisitionId, dms_stub, clientId, name, testing, img
     
     cv2.destroyAllWindows()
     return selected_rois, scaling_factors, image
+
+
+def select_autofocus_bbox(image, window_name="Select autofocus area"):
+    """
+    Open a dedicated rectangle-selection popup for the autofocus target.
+
+    Returns ``(x, y, width, height)`` in the original image's screen-pixel
+    coordinates, or ``None`` when the selection is cancelled.  The caller stores
+    these values relative to the ROI, so the same area follows matched sections.
+    """
+    if image is None or not hasattr(image, "shape") or image.size == 0:
+        return None
+
+    source_h, source_w = image.shape[:2]
+    max_w, max_h = 1400.0, 900.0
+    scale = min(1.0, max_w / max(1, source_w), max_h / max(1, source_h))
+    if scale < 1.0:
+        display = cv2.resize(
+            image,
+            (max(1, int(round(source_w * scale))), max(1, int(round(source_h * scale)))),
+            interpolation=cv2.INTER_AREA
+        )
+    else:
+        display = image.copy()
+
+    title = f"{window_name} - drag a box, then press ENTER/SPACE"
+    try:
+        x, y, w, h = cv2.selectROI(title, display, showCrosshair=True, fromCenter=False)
+    finally:
+        try:
+            cv2.destroyWindow(title)
+        except cv2.error:
+            pass
+
+    if w <= 0 or h <= 0:
+        return None
+
+    inv_scale = 1.0 / scale
+    return (
+        float(x) * inv_scale,
+        float(y) * inv_scale,
+        min(float(source_w), float(x + w) * inv_scale) - float(x) * inv_scale,
+        min(float(source_h), float(y + h) * inv_scale) - float(y) * inv_scale,
+    )
 
 def resize_image_to_screen(img):
     # HARD coded, can use lib to fix this
