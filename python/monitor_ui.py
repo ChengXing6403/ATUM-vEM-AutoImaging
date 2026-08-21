@@ -223,7 +223,9 @@ class PersistentMonitorUI:
                 os.remove(autofocus_region_path)
             messagebox.showinfo(
                 "Autofocus area",
-                "The autofocus-area popup will be shown when the next run selects its first ROI."
+                "The combined ROI popup will reopen for the next prepared section. "
+                "The matched imaging ROI will be locked in green; draw the new autofocus "
+                "region in yellow using A mode."
             )
         except OSError as e:
             messagebox.showerror("Autofocus area", f"Could not reset the saved area: {e}")
@@ -334,9 +336,8 @@ class PersistentMonitorUI:
         self.af_off_var.set(self.params.get("af_off_area", False))
         ttk.Checkbutton(
             misc_frame,
-            text="AF off area (disabled for centred AF)",
+            text="AF off area (shift ROI-imaging AF target 2x right)",
             variable=self.af_off_var,
-            state=tk.DISABLED,
         ).pack(anchor="w")
 
         self.translation_rotation_only_var.set(self.params.get("translation_rotation_only", False))
@@ -374,11 +375,10 @@ class PersistentMonitorUI:
         button_frame.pack(pady=10, fill="x")
         ttk.Button(button_frame, text="Refresh", command=self.refresh_data).pack(side=tk.LEFT, expand=True, fill="x", padx=(0, 5))
         ttk.Button(button_frame, text="Reset Data Folders", command=self.clear_datamanagement).pack(side=tk.LEFT, expand=True, fill="x", padx=(5, 0))
-        ttk.Label(
+        ttk.Button(
             right_controls,
-            text="Autofocus area: fixed 10x10 um at overview centre",
-            anchor="center",
-            wraplength=280,
+            text="Reselect Autofocus Area Next Section",
+            command=self.reset_autofocus_region,
         ).pack(fill="x", pady=(0, 10))
 
         # -------------------- LEFT CONTROLS --------------------

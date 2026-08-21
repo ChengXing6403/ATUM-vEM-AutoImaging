@@ -15,7 +15,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 from datetime import datetime
 from skimage.metrics import structural_similarity
-from RoiIdentEllPoly import displayAcquisition_ROI, Normalize_Scale, select_autofocus_bbox
+from RoiIdentEllPoly import (
+    Normalize_Scale,
+    autofocus_profile_from_rois,
+    displayAcquisition_ROI,
+    make_rectangle,
+    resize_image_to_screen,
+)
 import scipy.ndimage as ndimage
 import itertools
 import random
@@ -45,7 +51,7 @@ DEFAULT_MOSAIC_SPLIT_Y = 1
 MOSAIC_FORCE_DEFAULT_GRID = False
 PRE_OVERVIEW_STAGE_TEST_ENABLED = False
 PRE_OVERVIEW_STAGE_TEST_MOVE_UM = 100.0
-USE_CENTERED_OVERVIEW_AUTOFOCUS = True
+USE_CENTERED_OVERVIEW_AUTOFOCUS = False
 CENTERED_AUTOFOCUS_SIZE_UM = 10.0
 
 # Import-safe defaults.  ``main`` replaces these with monitor settings on each
@@ -66,12 +72,46 @@ FEATURE_DETECTOR = "FAST_BRIEF"
 # Microscope Communication
 
 def generate_run_af_json(jsons_geo=None, logger=None):
-    """Build the known-working fixed autofocus command at overview centre."""
-    af_size_m = float(CENTERED_AUTOFOCUS_SIZE_UM) / 1e6
+    """Build the explicit AF command from the saved ROI-relative selection."""
+    af_rect = (
+        None if USE_CENTERED_OVERVIEW_AUTOFOCUS
+        else autofocus_rectangle_real(jsons_geo, logger=logger)
+    )
+    if af_rect is None:
+        af_size_m = float(CENTERED_AUTOFOCUS_SIZE_UM) / 1e6
+        af_x_m, af_y_m = 0.0, 0.0
+        af_w_m, af_h_m = af_size_m, af_size_m
+        af_rot = 0.0
+        if logger:
+            reason = (
+                "the centred-autofocus compatibility switch is enabled"
+                if USE_CENTERED_OVERVIEW_AUTOFOCUS
+                else "no valid saved autofocus selection was available"
+            )
+            logger.log(
+                f"AF fallback: {reason}; using {CENTERED_AUTOFOCUS_SIZE_UM:g}x"
+                f"{CENTERED_AUTOFOCUS_SIZE_UM:g} um at overview offset (0, 0).",
+                level="WARN",
+            )
+    else:
+        af_x_m = af_rect["offset_x_um"] * 1e-6
+        af_y_m = af_rect["offset_y_um"] * 1e-6
+        af_w_m = af_rect["width_um"] * 1e-6
+        af_h_m = af_rect["height_um"] * 1e-6
+        af_rot = af_rect["rotation_deg"]
+
+    # The selected, offset rectangle must fit inside the AF scan field.
+    af_fov_m = max(
+        12e-6,
+        2.0 * (abs(af_x_m) + 0.5 * af_w_m),
+        2.0 * (abs(af_y_m) + 0.5 * af_h_m),
+    )
     if logger:
         logger.log(
-            f"Using fixed centred autofocus area: {CENTERED_AUTOFOCUS_SIZE_UM:g}x"
-            f"{CENTERED_AUTOFOCUS_SIZE_UM:g} um at overview offset (0, 0).",
+            "Issuing autofocus command: "
+            f"offset=({af_x_m * 1e6:.3f}, {af_y_m * 1e6:.3f}) um, "
+            f"area={af_w_m * 1e6:.3f}x{af_h_m * 1e6:.3f} um, "
+            f"rotation={af_rot:.2f} deg, beam FOV={af_fov_m * 1e6:.3f} um.",
             level="INFO",
         )
     return {
@@ -82,18 +122,18 @@ def generate_run_af_json(jsons_geo=None, logger=None):
             "StackName": "Af",
             "Settings": {
                 "Shape": {
-                    "Beam": {"Name": "SEM", "Fov": {"Value": 12e-6, "Unit": "m" }},
+                    "Beam": {"Name": "SEM", "Fov": {"Value": af_fov_m, "Unit": "m" }},
                     "Probe": {"Id": "Do not change"},
                     "Geometries": [
                         {
                             "Rectangle": {
-                                "Rotation": {"Unit": "deg", "Value": 0.0},
+                                "Rotation": {"Unit": "deg", "Value": af_rot},
                                 "Offset": {
-                                    "X": {"Unit": "m", "Value": 0.0},
-                                    "Y": {"Unit": "m", "Value": 0.0}
+                                    "X": {"Unit": "m", "Value": af_x_m},
+                                    "Y": {"Unit": "m", "Value": af_y_m}
                                 },
-                                "Width": {"Unit": "m", "Value": af_size_m},
-                                "Height": {"Unit": "m", "Value": af_size_m}
+                                "Width": {"Unit": "m", "Value": af_w_m},
+                                "Height": {"Unit": "m", "Value": af_h_m}
                             }
                         }
                     ]
@@ -1238,10 +1278,11 @@ def load_features(feature_file):
     return image_path, cropped_path, roi, jsons #, out_of_bounds
 
 # Image display functions for testing and verification
-def draw_overlay(img, name, polys=None, section_number=0, logger=None):
+def draw_overlay(img, name, polys=None, section_number=0, logger=None, interactive=True):
     """
     Draw one or more polygons onto an image. Each polygon is an array/list of (x, y_down) points.
-    Safe against None/empty inputs. Non-blocking display; auto-saves for names containing 'BB'/'MATCHES'.
+    Safe against None/empty inputs. Display is optional; names containing
+    'BB'/'MATCHES' are auto-saved either way.
     """
     try:
         if img is None:
@@ -1271,11 +1312,12 @@ def draw_overlay(img, name, polys=None, section_number=0, logger=None):
                 except Exception as e:
                     if logger: logger.log(f"draw_overlay polygon error: {e}", "WARN")
 
-        try:
-            cv2.imshow(name, disp)
-            cv2.waitKey(0)  # non-blocking
-        except Exception as e:
-            if logger: logger.log(f"draw_overlay imshow error: {e}", "WARN")
+        if interactive:
+            try:
+                cv2.imshow(name, disp)
+                cv2.waitKey(0)
+            except Exception as e:
+                if logger: logger.log(f"draw_overlay imshow error: {e}", "WARN")
 
         try:
             if "BB" in name:
@@ -1412,55 +1454,85 @@ def normalized_rotation_to_image_rotation(rotation_deg):
     return angle_cw_yup_to_ccw_screen(float(rotation_deg))
 
 
-def autofocus_profile_from_selection(selection, roi_image_shape):
-    """Convert a selected crop rectangle into ROI-local fractional geometry."""
-    if not selection or not roi_image_shape or len(roi_image_shape) < 2:
-        return None
-    image_h, image_w = roi_image_shape[:2]
-    if image_w <= 0 or image_h <= 0:
-        return None
-    x, y, w, h = [float(v) for v in selection]
-    x = min(max(0.0, x), float(image_w))
-    y = min(max(0.0, y), float(image_h))
-    w = min(max(0.0, w), float(image_w) - x)
-    h = min(max(0.0, h), float(image_h) - y)
-    if w <= 0 or h <= 0:
-        return None
-    return {
-        "version": 1,
-        "roi_index": 0,
-        "coordinate_system": "roi_local_fraction_y_up",
-        "offset_x_fraction": ((x + 0.5 * w) / float(image_w)) - 0.5,
-        "offset_y_fraction": 0.5 - ((y + 0.5 * h) / float(image_h)),
-        "width_fraction": w / float(image_w),
-        "height_fraction": h / float(image_h),
-        "reference_roi_size_px": [int(image_w), int(image_h)],
-        "selected_at": datetime.now().isoformat(),
-    }
-
-
-def prompt_and_save_autofocus_region(rectified_roi, logger):
-    """Show the dedicated AF popup and persist its ROI-local geometry."""
-    af_selection = select_autofocus_bbox(rectified_roi)
-    af_profile = autofocus_profile_from_selection(af_selection, rectified_roi.shape)
-    if af_profile is None:
-        af_profile = {
-            "version": 1,
-            "roi_index": 0,
-            "coordinate_system": "roi_local_fraction_y_up",
-            "offset_x_fraction": 0.0,
-            "offset_y_fraction": 0.0,
-            "width_fraction": 1.0,
-            "height_fraction": 1.0,
-            "reference_roi_size_px": [int(rectified_roi.shape[1]), int(rectified_roi.shape[0])],
-            "selected_at": datetime.now().isoformat(),
-            "selection_cancelled": True,
-        }
-        logger.log("Autofocus selection was cancelled; using the complete ROI.", level="WARN")
-    if not write_autofocus_region(af_profile):
-        logger.log("Could not persist the autofocus region.", level="ERROR")
+def save_autofocus_selection(imaging_roi, autofocus_roi, logger):
+    """Persist and explicitly report one combined-selector AF choice."""
+    profile = autofocus_profile_from_rois(imaging_roi, autofocus_roi)
+    if profile is None:
+        logger.log(
+            "Combined ROI selector returned an invalid autofocus rectangle; selection was not saved.",
+            level="ERROR",
+        )
         return False
+    profile["selected_at"] = datetime.now().isoformat()
+    if not write_autofocus_region(profile):
+        logger.log("Could not persist the selected autofocus region.", level="ERROR")
+        return False
+    logger.log(
+        "Saved ROI-relative autofocus region: "
+        f"local offset fractions=({profile['offset_x_fraction']:.6f}, "
+        f"{profile['offset_y_fraction']:.6f}), size fractions="
+        f"({profile['width_fraction']:.6f}, {profile['height_fraction']:.6f}), "
+        f"reference imaging ROI={profile['reference_roi_size_px'][0]}x"
+        f"{profile['reference_roi_size_px'][1]} display px.",
+        level="INFO",
+    )
     return True
+
+
+def selector_roi_from_normalized(image, jsons_geo):
+    """Convert matched normalized geometry to the combined selector's display space."""
+    rect = first_rectangle(jsons_geo)
+    if rect is None or image is None:
+        return None
+    try:
+        displayed = resize_image_to_screen(image)
+        height, width = displayed.shape[:2]
+        center = (
+            (float(rect["Offset"]["X"]["Value"]) + 0.5) * width,
+            (0.5 - float(rect["Offset"]["Y"]["Value"])) * height,
+        )
+        return make_rectangle(
+            center,
+            abs(float(rect["Width"]["Value"])) * width,
+            abs(float(rect["Height"]["Value"])) * height,
+            float(rect["Rotation"]["Value"]),
+            role="imaging",
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def prompt_and_save_autofocus_on_overview(image, jsons_geo, logger):
+    """Reopen the combined window in AF mode around a locked matched ROI."""
+    imaging_roi = selector_roi_from_normalized(image, jsons_geo)
+    if imaging_roi is None:
+        logger.log(
+            "Cannot open autofocus selection: matched imaging rectangle is invalid.",
+            level="ERROR",
+        )
+        return False
+    logger.log(
+        "Opening combined ROI selector in autofocus-only mode. The matched green imaging ROI "
+        "is locked; draw the yellow autofocus rectangle (A), then press Q or Enter.",
+        level="INFO",
+    )
+    selected_rois, _, _, autofocus_roi = displayAcquisition_ROI(
+        "matched-overview",
+        None,
+        None,
+        "Overview",
+        1,
+        image,
+        overview_fov_um=FOVO,
+        collect_autofocus=True,
+        initial_rois=[imaging_roi],
+        lock_imaging_roi=True,
+    )
+    if not selected_rois or autofocus_roi is None:
+        logger.log("Combined selector closed without both required rectangles.", level="ERROR")
+        return False
+    logger.log("Combined selector confirmed an autofocus rectangle.", level="INFO")
+    return save_autofocus_selection(selected_rois[0], autofocus_roi, logger)
 
 
 def autofocus_rectangle_normalized(jsons_geo, profile=None):
@@ -2115,11 +2187,29 @@ def process_first_image(image_path, img_name, output_folder, section_number, log
     image = cv2.imread(image_path)
 
     global FOVO
-    rois, scaling_factors, img = displayAcquisition_ROI("671a6ea12e87802ced00b7b1", None, None, "Overview", 1, image, overview_fov_um=FOVO)
+    logger.log(
+        "Opening combined ROI selector. Draw the green imaging rectangle with B, switch to "
+        "autofocus mode with A, draw the yellow autofocus rectangle, then press Q or Enter.",
+        level="INFO",
+    )
+    rois, scaling_factors, img, autofocus_roi = displayAcquisition_ROI(
+        "671a6ea12e87802ced00b7b1",
+        None,
+        None,
+        "Overview",
+        1,
+        image,
+        overview_fov_um=FOVO,
+        collect_autofocus=True,
+    )
 
-    # TODO: Doesnt support no ROI selections
-    if rois == []:
+    if not rois or autofocus_roi is None:
+        logger.log(
+            "Combined selector did not return both an imaging ROI and autofocus region.",
+            level="ERROR",
+        )
         return []
+    logger.log("Combined selector confirmed both required rectangles.", level="INFO")
 
     tmp_json = []
     Normalize_Scale(tmp_json, rois, scaling_factors)
@@ -2141,11 +2231,21 @@ def process_first_image(image_path, img_name, output_folder, section_number, log
         logger.log("Failed to inverse-rotate the initial ROI.", level="ERROR")
         return []
 
-    logger.log("Drawing image with selected box.", level="INFO")
+    logger.log(
+        "Saving the annotated imaging ROI without opening a second interactive window.",
+        level="INFO",
+    )
     poly = rot if rot is not None else rotated_poly_from_aabb_yup(
         image, top_left, bottom_right, image_rotation_deg
     )
-    draw_overlay(image, f"BB_{section_number}", [poly], section_number=section_number, logger=logger)
+    draw_overlay(
+        image,
+        f"BB_{section_number}",
+        [poly],
+        section_number=section_number,
+        logger=logger,
+        interactive=False,
+    )
 
     cropped_path = os.path.join(output_folder, f"cropped_{img_name}")
     if not cv2.imwrite(cropped_path, cropped_image):
@@ -2153,12 +2253,7 @@ def process_first_image(image_path, img_name, output_folder, section_number, log
         return []
     save_straightened_image(cropped_image, section_number, logger=logger)
 
-    if USE_CENTERED_OVERVIEW_AUTOFOCUS:
-        logger.log(
-            "Autofocus-area selection skipped; autofocus is fixed at overview centre.",
-            level="INFO",
-        )
-    elif not prompt_and_save_autofocus_region(cropped_image, logger):
+    if not save_autofocus_selection(rois[0], autofocus_roi, logger):
         return []
 
     # Save only the supported primary rectangle, matching the single-ROI workflow.
@@ -2926,21 +3021,23 @@ def prepare_overview_section(image, section_number, overview_folder, output_fold
     if not matched_ok:
         return [], False
 
-    # Keep the selectable-area path available for later debugging, but do not
-    # enter it while the temporary fixed-centre mode is active.
     if not USE_CENTERED_OVERVIEW_AUTOFOCUS and read_autofocus_region() is None:
-        rect = first_rectangle(jsons_geo)
-        if rect is None:
-            logger.log("Cannot select autofocus area without a rectangular ROI.", level="ERROR")
-            return [], False
-        item = {"Rectangle": rect}
-        _, top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
-        image_rotation = normalized_rotation_to_image_rotation(rect["Rotation"]["Value"])
-        rectified = crop_rotated_from_yup(
-            image, top_left, bottom_right, image_rotation, logger=logger
+        logger.log(
+            "No saved autofocus region exists; selection is required before autofocus can run.",
+            level="INFO",
         )
-        if rectified is None or not prompt_and_save_autofocus_region(rectified, logger):
+        if not prompt_and_save_autofocus_on_overview(image, jsons_geo, logger):
             return [], False
+    elif not USE_CENTERED_OVERVIEW_AUTOFOCUS:
+        profile = read_autofocus_region()
+        logger.log(
+            "Reusing saved ROI-relative autofocus region: "
+            f"local offset fractions=({float(profile.get('offset_x_fraction', 0.0)):.6f}, "
+            f"{float(profile.get('offset_y_fraction', 0.0)):.6f}), size fractions="
+            f"({float(profile.get('width_fraction', 1.0)):.6f}, "
+            f"{float(profile.get('height_fraction', 1.0)):.6f}).",
+            level="INFO",
+        )
 
     context = {
         "section_number": int(section_number),
