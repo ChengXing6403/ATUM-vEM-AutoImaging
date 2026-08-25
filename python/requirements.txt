@@ -5,3 +5,7 @@ grpcio-tools==1.62.0
 numpy==1.26.4
 opencv-python==4.9.0.80
 pillow==10.2.0
+matplotlib==3.8.3
+scipy==1.12.0
+scikit-image==0.22.0
+tifffile>=2021.7.2

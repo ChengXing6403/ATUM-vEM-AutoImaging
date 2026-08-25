@@ -1,0 +1,358 @@
+import json
+import math
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+import cv2
+import numpy as np
+import tifffile
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PYTHON_ROOT = REPO_ROOT / "python"
+if str(PYTHON_ROOT) not in sys.path:
+    sys.path.insert(0, str(PYTHON_ROOT))
+
+import RoiIdentEllPoly as selector
+import stage_controller as controller
+from project_management import (
+    ProjectManager,
+    next_section_number,
+    rollback_candidates,
+    rollback_from_section,
+    write_section_manifest,
+)
+from stitch_tiles import stitch_manifest
+
+
+class ExternalAutofocusTests(unittest.TestCase):
+    def setUp(self):
+        selector.SCREEN_W = 1000
+        selector.SCREEN_H = 1000
+        selector.AUTOFOCUS_MARGIN_PX = 0.0
+        selector.selected_rois.clear()
+
+    def test_external_box_is_saved_in_overview_frame_and_maps_back(self):
+        imaging = selector.make_rectangle((500, 500), 200, 100, 30, role="imaging")
+        autofocus = selector.make_rectangle((750, 200), 80, 60, 10, role="autofocus")
+        selector.selected_rois.extend([imaging, autofocus])
+        valid, reason = selector.autofocus_region_valid(autofocus)
+        self.assertTrue(valid, reason)
+
+        profile = selector.autofocus_profile_from_rois(imaging, autofocus)
+        self.assertEqual(profile["version"], 2)
+        geometry = [{
+            "Rectangle": {
+                "Offset": {"X": {"Value": 0.0}, "Y": {"Value": 0.0}},
+                "Width": {"Value": 0.2},
+                "Height": {"Value": 0.1},
+                "Rotation": {"Value": 30.0},
+            }
+        }]
+        mapped = controller.autofocus_rectangle_normalized(geometry, profile=profile)
+        self.assertAlmostEqual(mapped["offset_x"], 0.25, places=6)
+        self.assertAlmostEqual(mapped["offset_y"], 0.30, places=6)
+        self.assertAlmostEqual(mapped["width"], 0.08, places=6)
+        self.assertAlmostEqual(mapped["height"], 0.06, places=6)
+        self.assertAlmostEqual(mapped["rotation_deg"], 10.0, places=6)
+
+    def test_overlap_with_imaging_roi_is_rejected(self):
+        imaging = selector.make_rectangle((500, 500), 300, 200, 25, role="imaging")
+        autofocus = selector.make_rectangle((500, 500), 30, 30, 0, role="autofocus")
+        selector.selected_rois.extend([imaging, autofocus])
+        valid, _ = selector.autofocus_region_valid(autofocus)
+        self.assertFalse(valid)
+
+    def test_external_offset_is_not_skewed_by_non_square_overview(self):
+        selector.SCREEN_W = 1200
+        selector.SCREEN_H = 800
+        imaging = selector.make_rectangle((600, 400), 240, 80, 90, role="imaging")
+        autofocus = selector.make_rectangle((600, 200), 100, 60, 20, role="autofocus")
+        profile = selector.autofocus_profile_from_rois(imaging, autofocus)
+        geometry = [{
+            "Rectangle": {
+                "Offset": {"X": {"Value": 0.0}, "Y": {"Value": 0.0}},
+                "Width": {"Value": 0.2},
+                "Height": {"Value": 0.1},
+                "Rotation": {"Value": 90.0},
+            }
+        }]
+        mapped = controller.autofocus_rectangle_normalized(geometry, profile=profile)
+        self.assertAlmostEqual(mapped["offset_x"], 0.0, places=6)
+        self.assertAlmostEqual(mapped["offset_y"], 0.25, places=6)
+
+
+class MosaicGeometryTests(unittest.TestCase):
+    def test_overlap_is_relative_to_each_tile_axis(self):
+        controller.UI_PARAMS = {
+            "mosaic_overlap_x_percent": 10.0,
+            "mosaic_overlap_y_percent": 20.0,
+            "autofocus_policy": "external_overview_only",
+        }
+        tiles = controller.build_mosaic_tiles_real(0, 0, 100, 80, 27, 3, 2)
+        self.assertEqual(len(tiles), 12)
+        self.assertEqual({round(tile[4], 8) for tile in tiles}, {27})
+        tile_w, tile_h = tiles[0][2], tiles[0][3]
+        self.assertAlmostEqual(4 * tile_w - 3 * 0.10 * tile_w, 100.0, places=7)
+        self.assertAlmostEqual(3 * tile_h - 2 * 0.20 * tile_h, 80.0, places=7)
+
+    def test_external_policy_removes_per_tile_afas(self):
+        controller.UI_PARAMS = {"autofocus_policy": "external_overview_only"}
+        tile = {"tile_w_um": 40, "tile_h_um": 30, "tile_rot_deg": 18}
+        command = controller.build_centered_tile_roi_json(tile)
+        self.assertNotIn("BeamTuningSettings", command["StackImage"]["Settings"])
+        controller.UI_PARAMS = {"autofocus_policy": "legacy_tile_local"}
+        command = controller.build_centered_tile_roi_json(tile)
+        self.assertIn("BeamTuningSettings", command["StackImage"]["Settings"])
+
+
+class FullOverviewMatchingTests(unittest.TestCase):
+    def test_full_overview_affine_carries_rotated_roi(self):
+        previous = np.zeros((1000, 1000), dtype=np.uint8)
+        current = np.zeros_like(previous)
+        previous_roi = ((300.0, 600.0), (500.0, 400.0))
+        affine = np.asarray([[1.0, 0.0, 30.0], [0.0, 1.0, 20.0]])
+
+        original_stitch = controller.stitch_images
+        original_draw = controller.draw_overlay
+        controller.stitch_images = lambda *args, **kwargs: (
+            None,
+            None,
+            False,
+            (0, 0),
+            {"Inlier Count": 25, "Inlier Ratio": 0.8},
+            affine,
+        )
+        controller.draw_overlay = lambda *args, **kwargs: None
+        controller.UI_PARAMS = {"full_overview_scale": 0.5}
+        logger = controller.Logger("matching.log", tempfile.gettempdir())
+        try:
+            top_left, bottom_right, rotation, good = controller.full_overview_matching(
+                previous,
+                current,
+                previous_roi,
+                30.0,
+                2,
+                logger,
+            )
+        finally:
+            controller.stitch_images = original_stitch
+            controller.draw_overlay = original_draw
+
+        self.assertTrue(good)
+        self.assertAlmostEqual(top_left[0], 330.0, places=5)
+        self.assertAlmostEqual(top_left[1], 580.0, places=5)
+        self.assertAlmostEqual(bottom_right[0], 530.0, places=5)
+        self.assertAlmostEqual(bottom_right[1], 380.0, places=5)
+        self.assertAlmostEqual(rotation, 30.0, places=5)
+
+
+class ProjectStateTests(unittest.TestCase):
+    def test_rollback_from_one_quarantines_legacy_overview_zero(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project = ProjectManager(Path(temporary) / "data").active()
+            invalid = project.overview / "overview_0.tif"
+            invalid.write_bytes(b"legacy invalid section")
+            self.assertIn("overview_images/overview_0.tif", rollback_candidates(project, 1))
+            report = rollback_from_section(project, 1)
+            self.assertFalse(invalid.exists())
+            self.assertIn("overview_images/overview_0.tif", report["moved"])
+            self.assertEqual(report["next_section"], 1)
+
+    def test_inclusive_rollback_is_recoverable_and_restarts_same_section(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            manager = ProjectManager(Path(temporary) / "data")
+            project = manager.active()
+            for section in (1, 2, 3):
+                (project.overview / f"overview_{section}.tif").write_bytes(b"image")
+                (project.metadata / f"metadata_overview_{section}.tif.npz").write_bytes(b"metadata")
+                write_section_manifest(
+                    project, section, "complete" if section != 2 else "prepared"
+                )
+            tile_dir = project.acquired / "section_00002"
+            tile_dir.mkdir(parents=True, exist_ok=True)
+            (tile_dir / "tile_00001.tif").write_bytes(b"tile")
+            (tile_dir / "tile_manifest.json").write_text("{}", encoding="utf-8")
+            self.assertIn("overview_images/overview_2.tif", rollback_candidates(project, 2))
+            self.assertIn(
+                "Aquired_ROI/section_00002/tile_00001.tif",
+                rollback_candidates(project, 2),
+            )
+            report = rollback_from_section(project, 2)
+            self.assertEqual(report["next_section"], 2)
+            self.assertTrue((project.overview / "overview_1.tif").exists())
+            self.assertFalse((project.overview / "overview_2.tif").exists())
+            self.assertFalse((project.overview / "overview_3.tif").exists())
+            self.assertFalse(tile_dir.exists())
+            self.assertTrue(Path(report["trash_path"], "rollback_report.json").exists())
+            self.assertIn(
+                "Aquired_ROI/section_00002/tile_00001.tif", report["moved"]
+            )
+            self.assertEqual(next_section_number(project), 2)
+
+    def test_project_switch_is_blocked_during_prepared_section(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            manager = ProjectManager(Path(temporary) / "data")
+            first = manager.active()
+            second = manager.create("Second")
+            manager.set_active(first.project_id)
+            first.state_file("section_context.json").write_text(
+                json.dumps({"section_number": 4, "roi_geometries": [{"Rectangle": {}}]}),
+                encoding="utf-8",
+            )
+            with self.assertRaises(RuntimeError):
+                manager.set_active(second.project_id)
+            self.assertEqual(manager.active().project_id, first.project_id)
+
+    def test_tile_journal_advances_only_after_correlated_image(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            manager = ProjectManager(Path(temporary) / "data")
+            project = manager.active()
+            controller.ACTIVE_PROJECT = project
+            controller.tile_state_path = str(project.state_file("tile_state.json"))
+            controller.stage_position_path = str(project.state_file("last_stage_position.json"))
+            controller.event_journal_path = str(project.state_file("events.jsonl"))
+            controller.stig_counter_path = str(project.state_file("stig_counter.txt"))
+            controller.skip_counter_path = str(project.state_file("skip_counter.txt"))
+            controller.section_context_path = str(project.state_file("section_context.json"))
+            controller.UI_PARAMS = {
+                "mosaic_split_x": 1,
+                "mosaic_split_y": 0,
+                "mosaic_overlap_x_percent": 10.0,
+                "mosaic_overlap_y_percent": 10.0,
+                "autofocus_policy": "external_overview_only",
+                "stage_position_tolerance_um": 2.0,
+            }
+            controller.FOVO = 100.0
+            controller.FOVR = 100.0
+            controller.PIXELCR = 100
+            controller.write_last_stage_position_m(0.0, 0.0)
+            logger = controller.Logger("test.log", str(project.logs))
+            geometry = [{
+                "Rectangle": {
+                    "Offset": {"X": {"Value": 0.0}, "Y": {"Value": 0.0}},
+                    "Width": {"Value": 1.0},
+                    "Height": {"Value": 0.5},
+                    "Rotation": {"Value": 0.0},
+                }
+            }]
+            first_move = controller.maybe_initialize_tile_loop(
+                geometry, 1, logger, str(project.acquired)
+            )
+            self.assertIn("Reposition", first_move)
+            state = controller.read_tile_state()
+            first_tile = state["tiles"][0]
+            # Simulate monitor edits between Rhodium callbacks. The active run
+            # must retain its journaled settings.
+            controller.FOVR = 333.0
+            controller.PIXELCR = 999
+            controller.UI_PARAMS["autofocus_policy"] = "legacy_tile_local"
+            image_command = controller.handle_active_tile_loop(
+                "Reposition", "", 2, logger, str(project.metadata), str(project.acquired),
+                first_tile["stage_x_m"], first_tile["stage_y_m"],
+            )
+            self.assertIn("StackImage", image_command)
+            settings = image_command["StackImage"]["Settings"]
+            self.assertNotIn("BeamTuningSettings", settings)
+            self.assertEqual(settings["Image"]["Beam"]["Fov"]["Value"], 100.0)
+            self.assertEqual(
+                settings["Image"]["Protocol"]["SimpleImagingContext"]["PixelCount"],
+                100,
+            )
+
+            original_fetch = controller.fetch_image_array_from_dms
+            controller.fetch_image_array_from_dms = lambda image_id, log: np.full((50, 55), 123, np.uint16)
+            try:
+                second_move = controller.handle_active_tile_loop(
+                    "GrabImage", "image-one", 3, logger,
+                    str(project.metadata), str(project.acquired),
+                )
+            finally:
+                controller.fetch_image_array_from_dms = original_fetch
+            self.assertIn("Reposition", second_move)
+            state = controller.read_tile_state()
+            self.assertEqual(state["tile_index"], 1)
+            self.assertEqual(state["tiles"][0]["image_id"], "image-one")
+            self.assertEqual(state["tiles"][0]["status"], "saved")
+
+            rejected = controller.handle_active_tile_loop(
+                "GrabImage", "image-one", 4, logger,
+                str(project.metadata), str(project.acquired),
+            )
+            self.assertEqual(rejected["Status"]["Command"], "Fail")
+            self.assertEqual(controller.read_tile_state()["phase"], "paused_error")
+
+
+class StitchingTests(unittest.TestCase):
+    @staticmethod
+    def _raw_rotated_tile(path, value, width_um, height_um, angle_deg, pixels_per_um):
+        theta = math.radians(angle_deg)
+        raw_w = int(round((width_um * abs(math.cos(theta)) + height_um * abs(math.sin(theta))) * pixels_per_um))
+        raw_h = int(round((width_um * abs(math.sin(theta)) + height_um * abs(math.cos(theta))) * pixels_per_um))
+        image = np.zeros((raw_h, raw_w), dtype=np.uint16)
+        points = cv2.boxPoints(
+            ((raw_w / 2.0, raw_h / 2.0), (width_um * pixels_per_um, height_um * pixels_per_um), -angle_deg)
+        )
+        cv2.fillConvexPoly(image, np.round(points).astype(np.int32), int(value))
+        self_ok = cv2.imwrite(str(path), image)
+        if not self_ok:
+            raise AssertionError(f"Could not create test tile {path}")
+
+    def test_known_position_stitch_preserves_uint16_and_common_angle(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            angle = 30.0
+            width_um, height_um, pixels_per_um = 100.0, 80.0, 2.0
+            tile_paths = [folder / "tile_001.tif", folder / "tile_002.tif"]
+            self._raw_rotated_tile(tile_paths[0], 1000, width_um, height_um, angle, pixels_per_um)
+            self._raw_rotated_tile(tile_paths[1], 2000, width_um, height_um, angle, pixels_per_um)
+            manifest = {
+                "schema_version": 2,
+                "section_number": 7,
+                "tiles": [],
+            }
+            for index, (path, center_x_um) in enumerate(zip(tile_paths, (-45.0, 45.0))):
+                manifest["tiles"].append({
+                    "tile_index": index,
+                    "row": 0,
+                    "col": index,
+                    "tile_w_um": width_um,
+                    "tile_h_um": height_um,
+                    "tile_rot_deg": angle,
+                    "stage_x_m": center_x_um * 1e-6,
+                    "stage_y_m": 0.0,
+                    "image_path": str(path),
+                    "saved": True,
+                })
+            # Partial actual-stage reporting must not mix coordinate sources.
+            manifest["tiles"][0]["actual_stage_x_m"] = 0.25
+            manifest["tiles"][0]["actual_stage_y_m"] = 0.25
+            manifest_path = folder / "tile_manifest.json"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            output = folder / "stitched.tif"
+            report = stitch_manifest(manifest_path, output, overwrite=True)
+            stitched = tifffile.imread(output)
+            self.assertEqual(stitched.dtype, np.uint16)
+            self.assertEqual(report["tile_count"], 2)
+            self.assertEqual(report["center_source"], "target")
+            self.assertEqual({item["center_source"] for item in report["placements"]}, {"target"})
+            self.assertAlmostEqual(report["rotation_deg"], angle)
+            self.assertGreater(np.count_nonzero(stitched), 0)
+            self.assertEqual(int(stitched.max()), 2000)
+            self.assertTrue(output.with_suffix(".tif.json").exists())
+
+
+class ProtocolOutputTests(unittest.TestCase):
+    def test_incidental_stdout_is_removed_from_rhodium_response(self):
+        response = {"Status": {"Command": "Continue"}}
+        captured = "vendor status\n" + json.dumps(response, indent=2) + "\nS\n"
+        parsed, noise = controller.protocol_response_from_captured_stdout(captured)
+        self.assertEqual(parsed, response)
+        self.assertIn("vendor status", noise)
+        self.assertIn("S", noise)
+
+
+if __name__ == "__main__":
+    unittest.main()

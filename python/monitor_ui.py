@@ -1,40 +1,101 @@
 import tkinter as tk
 from tkinter import ttk
 from tkinter import messagebox
+from tkinter import simpledialog
 from PIL import Image, ImageTk
 import os
 import json
 import cv2
+import numpy as np
 import re
+import subprocess
+import sys
+import tifffile
 
-# --- Folder paths (absolute or relative) ---
-BASE = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement"
-overview_folder = os.path.join(BASE, "overview_images")
-acquired_folder = os.path.join(BASE, "Aquired_ROI")
-match_folder = os.path.join(BASE, "match_images")
-bbox_folder = os.path.join(BASE, "bbox_images")
-meta_folder =  os.path.join(BASE, "templates_and_metadata")
-straightened_folder = os.path.join(BASE, "straightened_ROI")
-params_path = os.path.join(BASE, "params.json")
-autofocus_flag_path = os.path.join(BASE, "autofocus_flag.txt")
-stig_counter_path = os.path.join(BASE, "stig_counter.txt")
-skip_counter_path = os.path.join(BASE, "skip_counter.txt")
-shutdown_pending_path = os.path.join(BASE, "shutdown_pending.txt")
-stage_position_path = os.path.join(BASE, "last_stage_position.json")
-tile_state_path = os.path.join(BASE, "tile_state.json")
-pre_overview_reposition_state_path = os.path.join(BASE, "pre_overview_reposition_state.json")
-autofocus_region_path = os.path.join(BASE, "autofocus_region.json")
-section_context_path = os.path.join(BASE, "section_context.json")
+from project_management import ProjectManager, rollback_candidates, rollback_from_section
+
+PROJECT_MANAGER = ProjectManager()
+ACTIVE_PROJECT = PROJECT_MANAGER.active()
+
+
+def configure_project_paths(project):
+    """Keep the legacy monitor methods on one shared project path mapping."""
+    global ACTIVE_PROJECT, BASE, overview_folder, acquired_folder, match_folder
+    global bbox_folder, meta_folder, qa_folder, stitched_folder, params_path
+    global stig_counter_path, skip_counter_path, shutdown_pending_path
+    global stage_position_path, tile_state_path, pre_overview_reposition_state_path
+    global autofocus_region_path, section_context_path
+    ACTIVE_PROJECT = project.ensure()
+    BASE = str(ACTIVE_PROJECT.root)
+    overview_folder = str(ACTIVE_PROJECT.overview)
+    acquired_folder = str(ACTIVE_PROJECT.acquired)
+    match_folder = str(ACTIVE_PROJECT.matches)
+    bbox_folder = str(ACTIVE_PROJECT.bboxes)
+    meta_folder = str(ACTIVE_PROJECT.metadata)
+    qa_folder = str(ACTIVE_PROJECT.qa)
+    stitched_folder = str(ACTIVE_PROJECT.stitched)
+    params_path = str(ACTIVE_PROJECT.params)
+    stig_counter_path = str(ACTIVE_PROJECT.state_file("stig_counter.txt"))
+    skip_counter_path = str(ACTIVE_PROJECT.state_file("skip_counter.txt"))
+    shutdown_pending_path = str(ACTIVE_PROJECT.state_file("shutdown_pending.txt"))
+    stage_position_path = str(ACTIVE_PROJECT.state_file("last_stage_position.json"))
+    tile_state_path = str(ACTIVE_PROJECT.state_file("tile_state.json"))
+    pre_overview_reposition_state_path = str(
+        ACTIVE_PROJECT.state_file("pre_overview_reposition_state.json")
+    )
+    autofocus_region_path = str(ACTIVE_PROJECT.state_file("autofocus_region.json"))
+    section_context_path = str(ACTIVE_PROJECT.state_file("section_context.json"))
+
+
+configure_project_paths(ACTIVE_PROJECT)
+
+
+def load_display_rgb(image_path, max_source_dimension=1800):
+    """Load a monitor preview without materializing a huge BigTIFF in RAM."""
+    extension = os.path.splitext(str(image_path))[1].lower()
+    if extension in (".tif", ".tiff"):
+        try:
+            source = tifffile.memmap(image_path)
+            if source.ndim not in (2, 3):
+                raise ValueError(f"Unsupported TIFF shape: {source.shape}")
+            stride = max(
+                1,
+                int(np.ceil(max(source.shape[:2]) / max(1, int(max_source_dimension)))),
+            )
+            image = np.asarray(source[::stride, ::stride]).copy()
+            del source
+        except (OSError, ValueError, tifffile.TiffFileError):
+            # OpenCV-written compressed TIFFs may not be memory-mappable; they
+            # are the smaller overview/QA products, so a normal read is safe.
+            image = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
+            if image is None:
+                raise ValueError("Neither tifffile nor OpenCV could read the TIFF")
+    else:
+        image = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
+        if image is None:
+            raise ValueError("OpenCV could not read the selected image")
+
+    if image.dtype != np.uint8:
+        image = cv2.normalize(image, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+    if image.ndim == 2:
+        return cv2.cvtColor(image, cv2.COLOR_GRAY2RGB)
+    if image.shape[2] == 1:
+        return cv2.cvtColor(image[:, :, 0], cv2.COLOR_GRAY2RGB)
+    if image.shape[2] == 3:
+        return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    if image.shape[2] == 4:
+        return cv2.cvtColor(image, cv2.COLOR_BGRA2RGBA)
+    raise ValueError(f"Unsupported image channel count: {image.shape}")
 
 # --- UI Class ---
 class PersistentMonitorUI:
     def __init__(self, root):
         self.root = root
         self.root.title("Microscope Persistent Monitor")
-        self.root.geometry("1500x800")
+        self.root.geometry("1600x950")
 
         self.current_section = 1
-        self.display_modes = ["overview", "bbox", "match", "acquired", "straightened"]
+        self.display_modes = ["overview", "bbox", "match", "af_qa", "acquired", "stitched"]
         self.display_mode = tk.StringVar(value=self.display_modes[0])
         self.image_label = None
 
@@ -44,9 +105,10 @@ class PersistentMonitorUI:
         self.use_pyramids_var = tk.BooleanVar()
         self.use_clahe_var = tk.BooleanVar()
         self.use_blur_var = tk.BooleanVar()
-        self.af_off_var = tk.BooleanVar()
         self.translation_rotation_only_var = tk.BooleanVar()
-        self.save_straightened_var = tk.BooleanVar()
+        self.autofocus_qa_var = tk.BooleanVar()
+        self.enable_stitching_var = tk.BooleanVar()
+        self.background_stitching_var = tk.BooleanVar()
         self.setup_ui()
 
         self.root.bind("<Up>", self.cycle_display_mode_up)
@@ -56,12 +118,9 @@ class PersistentMonitorUI:
 
     def refresh_data(self):
         self.section_count = self.detect_sections()
-        self.section_slider.config(to=max(1, self.section_count))
-
-        if self.current_section > self.section_count:
-            self.current_section = self.section_count
-        elif self.current_section < 1:
-            self.current_section = 1
+        last_selectable = max(1, self.section_count)
+        self.section_slider.config(to=last_selectable)
+        self.current_section = min(max(1, self.current_section), last_selectable)
 
         self.section_slider.set(self.current_section)
         self.render_image()
@@ -71,7 +130,7 @@ class PersistentMonitorUI:
             return 0
         section_numbers = []
         for filename in os.listdir(overview_folder):
-            match = re.match(r"^overview_(\d+)\.(?:png|jpg|jpeg|tif)$", filename, re.IGNORECASE)
+            match = re.match(r"^overview_(\d+)\.(?:png|jpg|jpeg|tif|tiff)$", filename, re.IGNORECASE)
             if match:
                 section_numbers.append(int(match.group(1)))
         return max(section_numbers, default=0)
@@ -118,19 +177,33 @@ class PersistentMonitorUI:
             "max_skip_sections": 3,
             "mosaic_split_x": 1,
             "mosaic_split_y": 1,
-            # AF burn protection (shift AF/AS area)
-            "af_off_area": False,
+            "mosaic_overlap_x_percent": 10.0,
+            "mosaic_overlap_y_percent": 10.0,
+            "stage_position_tolerance_um": 2.0,
+            "autofocus_policy": "external_overview_only",
+            "autofocus_roi_margin_um": 0.0,
+            "autofocus_qa_every_section": True,
             "translation_rotation_only": False,
             "matching_mode": "roi_template",
             "full_overview_scale": 0.5,
             "max_match_features": 50000,
             "bf_max_features": 12000,
-            "save_straightened_roi": True
+            "enable_stitching": True,
+            "stitch_in_background": True,
+            "stitch_blend": "feather",
+            "stitch_preview_max_dimension": 3000,
         }
         if not os.path.exists(params_path):
             return defaults
-        with open(params_path, "r") as f:
-            loaded = json.load(f)
+        try:
+            with open(params_path, "r") as f:
+                loaded = json.load(f)
+        except (OSError, ValueError, TypeError) as exc:
+            messagebox.showwarning(
+                "Parameters",
+                f"Could not read project parameters; defaults will be used.\n\n{exc}",
+            )
+            return defaults
         for k, v in defaults.items():
             if k not in loaded:
                 loaded[k] = v
@@ -153,69 +226,129 @@ class PersistentMonitorUI:
             self.params["use_pyramids"] = self.use_pyramids_var.get()
             self.params["use_clahe"] = self.use_clahe_var.get()
             self.params["use_blur"] = self.use_blur_var.get()
-            self.params["af_off_area"] = self.af_off_var.get()
             self.params["feature_detector"] = self.feature_detector_var.get()
             self.params["translation_rotation_only"] = self.translation_rotation_only_var.get()
             self.params["matching_mode"] = self.matching_mode_var.get()
-            self.params["save_straightened_roi"] = self.save_straightened_var.get()
+            self.params["autofocus_policy"] = self.autofocus_policy_var.get()
+            self.params["autofocus_qa_every_section"] = self.autofocus_qa_var.get()
+            self.params["enable_stitching"] = self.enable_stitching_var.get()
+            self.params["stitch_in_background"] = self.background_stitching_var.get()
+            self.params["stitch_blend"] = self.stitch_blend_var.get()
 
-            with open(params_path, "w") as f:
+            for key in ("mosaic_overlap_x_percent", "mosaic_overlap_y_percent"):
+                overlap = float(self.params.get(key, 10.0))
+                if overlap < 0.0 or overlap > 80.0:
+                    raise ValueError(f"{key} must be between 0 and 80 percent")
+            if int(self.params.get("mosaic_split_x", 0)) < 0 or int(self.params.get("mosaic_split_y", 0)) < 0:
+                raise ValueError("Mosaic split counts cannot be negative")
+
+            os.makedirs(os.path.dirname(params_path), exist_ok=True)
+            temporary_path = params_path + ".tmp"
+            with open(temporary_path, "w") as f:
                 json.dump(self.params, f, indent=4)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temporary_path, params_path)
             messagebox.showinfo("Saved", "Parameters saved successfully.")
-        except ValueError:
-            messagebox.showerror("Invalid Input", "Ensure all values are numeric.")
+        except ValueError as exc:
+            messagebox.showerror("Invalid Input", str(exc))
 
     def clear_datamanagement(self):
-        confirm = messagebox.askyesno("Confirm", "Are you sure you want to delete all data folders (except logs)? This will also force autofocus rerun.")
-        if not confirm:
+        section = simpledialog.askinteger(
+            "Rollback project",
+            "Restart from section number (that section and everything later will be moved to project trash):",
+            parent=self.root,
+            minvalue=1,
+            initialvalue=max(1, self.current_section),
+        )
+        if section is None:
             return
-
-        folders_to_clear = [
-            overview_folder, acquired_folder, match_folder, bbox_folder,
-            meta_folder, straightened_folder
-        ]
-        for folder in folders_to_clear:
-            if os.path.exists(folder):
-                for root, dirs, files in os.walk(folder, topdown=False):
-                    for file in files:
-                        try:
-                            os.remove(os.path.join(root, file))
-                        except Exception as e:
-                            print(f"Error removing file {file}: {e}")
-                    for dir in dirs:
-                        try:
-                            os.rmdir(os.path.join(root, dir))
-                        except Exception as e:
-                            print(f"Error removing directory {dir}: {e}")
-
-        with open(autofocus_flag_path, "w") as f:
-            f.write("False")
-
-        self.section_count = 0
-        self.section_slider.config(to=1)
-        self.image_label.config(image='', text="Folders cleared", fg="gray")
+        candidates = rollback_candidates(ACTIVE_PROJECT, section)
+        sample = "\n".join(f"  {path}" for path in candidates[:15])
+        if len(candidates) > 15:
+            sample += f"\n  ... and {len(candidates) - 15} more"
+        preview = (
+            f"Project: {ACTIVE_PROJECT.name}\n"
+            f"Rollback is inclusive from section {section}.\n\n"
+            "Overview, metadata, tiles, QA, stitch outputs/jobs, and section state at that "
+            "number or later will be moved to a timestamped trash folder. This is recoverable.\n\n"
+            f"Section artifacts found: {len(candidates)}\n{sample or '  (no numbered artifacts found)'}"
+        )
+        if not messagebox.askyesno("Confirm rollback", preview, parent=self.root):
+            return
         try:
-            with open(stig_counter_path, "w") as f:
-                f.write("0")
-        except Exception as e:
-            print(f"Warning: could not reset stig counter: {e}")
+            report = rollback_from_section(ACTIVE_PROJECT, section)
+            self.current_section = max(1, int(report["next_section"]) - 1)
+            self.refresh_data()
+            messagebox.showinfo(
+                "Rollback complete",
+                f"Moved {report['moved_count']} artifacts to:\n{report['trash_path']}\n\n"
+                f"The next acquisition section is {report['next_section']}.",
+                parent=self.root,
+            )
+        except Exception as exc:
+            messagebox.showerror("Rollback failed", str(exc), parent=self.root)
+
+    def project_choices(self):
+        return {project.name: project for project in PROJECT_MANAGER.list_projects()}
+
+    def refresh_project_menu(self):
+        choices = self.project_choices()
+        names = list(choices) or [ACTIVE_PROJECT.name]
+        menu = self.project_dropdown["menu"]
+        menu.delete(0, "end")
+        for name in names:
+            menu.add_command(label=name, command=tk._setit(self.project_var, name, self.switch_project))
+        self.project_var.set(ACTIVE_PROJECT.name)
+
+    def create_project(self):
+        name = simpledialog.askstring("New project", "Project name:", parent=self.root)
+        if not name:
+            return
         try:
-            with open(skip_counter_path, "w") as f:
-                f.write("0")
-            with open(shutdown_pending_path, "w") as f:
-                f.write("0")
-            with open(tile_state_path, "w") as f:
-                json.dump({"active": False}, f, indent=2)
-            with open(pre_overview_reposition_state_path, "w") as f:
-                json.dump({"active": False}, f, indent=2)
-            if os.path.exists(stage_position_path):
-                os.remove(stage_position_path)
-            for state_path in (autofocus_region_path, section_context_path):
-                if os.path.exists(state_path):
-                    os.remove(state_path)
-        except Exception as e:
-            print(f"Warning: could not reset mismatch state files: {e}")
-        messagebox.showinfo("Done", "Data folders cleared (except logs).")
+            project = PROJECT_MANAGER.create(name)
+            configure_project_paths(project)
+            self.project_path_var.set(f"Project: {project.root}")
+            self.params = self.load_params()
+            self.refresh_project_menu()
+            self.apply_params_to_widgets()
+            self.current_section = 1
+            self.refresh_data()
+            messagebox.showinfo("Project created", f"Active project:\n{project.root}", parent=self.root)
+        except Exception as exc:
+            messagebox.showerror("Project", str(exc), parent=self.root)
+
+    def switch_project(self, selected_name):
+        project = self.project_choices().get(selected_name)
+        if project is None or project.project_id == ACTIVE_PROJECT.project_id:
+            return
+        try:
+            project = PROJECT_MANAGER.set_active(project.project_id)
+            configure_project_paths(project)
+            self.project_path_var.set(f"Project: {project.root}")
+            self.params = self.load_params()
+            self.apply_params_to_widgets()
+            self.current_section = 1
+            self.refresh_data()
+        except Exception as exc:
+            self.project_var.set(ACTIVE_PROJECT.name)
+            messagebox.showerror("Project", str(exc), parent=self.root)
+
+    def apply_params_to_widgets(self):
+        for key, entry in self.entries.items():
+            entry.delete(0, tk.END)
+            entry.insert(0, str(self.params.get(key, "")))
+        self.use_pyramids_var.set(bool(self.params.get("use_pyramids", False)))
+        self.use_clahe_var.set(bool(self.params.get("use_clahe", False)))
+        self.use_blur_var.set(bool(self.params.get("use_blur", False)))
+        self.translation_rotation_only_var.set(bool(self.params.get("translation_rotation_only", False)))
+        self.autofocus_qa_var.set(bool(self.params.get("autofocus_qa_every_section", True)))
+        self.enable_stitching_var.set(bool(self.params.get("enable_stitching", True)))
+        self.background_stitching_var.set(bool(self.params.get("stitch_in_background", True)))
+        self.feature_detector_var.set(self.params.get("feature_detector", "FAST_BRIEF"))
+        self.matching_mode_var.set(self.params.get("matching_mode", "roi_template"))
+        self.autofocus_policy_var.set(self.params.get("autofocus_policy", "external_overview_only"))
+        self.stitch_blend_var.set(self.params.get("stitch_blend", "feather"))
 
     def reset_autofocus_region(self):
         try:
@@ -232,16 +365,37 @@ class PersistentMonitorUI:
 
     def setup_ui(self):
         # ---- Layout: Left Controls | Center Image | Right Controls ----
-        left_controls = tk.Frame(self.root, width=320)
-        left_controls.pack(side=tk.LEFT, fill=tk.Y, padx=10, pady=10)
-        left_controls.pack_propagate(False)
+        def make_scrollable_panel(side):
+            outer = tk.Frame(self.root, width=330)
+            outer.pack(side=side, fill=tk.Y, padx=10, pady=10)
+            outer.pack_propagate(False)
+            canvas = tk.Canvas(outer, highlightthickness=0, width=305)
+            scrollbar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+            controls = tk.Frame(canvas)
+            window_id = canvas.create_window((0, 0), window=controls, anchor="nw")
+            controls.bind(
+                "<Configure>",
+                lambda _event, target=canvas: target.configure(
+                    scrollregion=target.bbox("all")
+                ),
+            )
+            canvas.bind(
+                "<Configure>",
+                lambda event, target=canvas, item=window_id: target.itemconfigure(
+                    item, width=event.width
+                ),
+            )
+            canvas.configure(yscrollcommand=scrollbar.set)
+            canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+            return controls
+
+        left_controls = make_scrollable_panel(tk.LEFT)
 
         center_frame = tk.Frame(self.root)
         center_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=5, pady=10)
 
-        right_controls = tk.Frame(self.root, width=320)
-        right_controls.pack(side=tk.RIGHT, fill=tk.Y, padx=10, pady=10)
-        right_controls.pack_propagate(False)
+        right_controls = make_scrollable_panel(tk.RIGHT)
 
         # Helpers
         def make_section(parent, title):
@@ -257,6 +411,22 @@ class PersistentMonitorUI:
             entry.insert(0, str(self.params.get(key, "")))
             entry.pack(side=tk.RIGHT)
             self.entries[key] = entry
+
+        # -------------------- PROJECT CONTROLS --------------------
+        project_frame = make_section(left_controls, "Project")
+        self.project_var = tk.StringVar(value=ACTIVE_PROJECT.name)
+        project_names = list(self.project_choices()) or [ACTIVE_PROJECT.name]
+        self.project_dropdown = ttk.OptionMenu(
+            project_frame,
+            self.project_var,
+            self.project_var.get(),
+            *project_names,
+            command=self.switch_project,
+        )
+        self.project_dropdown.pack(fill="x", pady=2)
+        self.project_path_var = tk.StringVar(value=f"Project: {ACTIVE_PROJECT.root}")
+        ttk.Label(project_frame, textvariable=self.project_path_var, wraplength=290).pack(fill="x", pady=2)
+        ttk.Button(project_frame, text="New Project", command=self.create_project).pack(fill="x", pady=2)
 
         # -------------------- RIGHT CONTROLS --------------------
         # Overview Params
@@ -333,12 +503,9 @@ class PersistentMonitorUI:
         entry_my.pack(side=tk.RIGHT)
         self.entries["mosaic_split_y"] = entry_my
 
-        self.af_off_var.set(self.params.get("af_off_area", False))
-        ttk.Checkbutton(
-            misc_frame,
-            text="AF off area (shift ROI-imaging AF target 2x right)",
-            variable=self.af_off_var,
-        ).pack(anchor="w")
+        make_param_input(misc_frame, "Horizontal tile overlap (%)", "mosaic_overlap_x_percent")
+        make_param_input(misc_frame, "Vertical tile overlap (%)", "mosaic_overlap_y_percent")
+        make_param_input(misc_frame, "Stage tolerance (um)", "stage_position_tolerance_um")
 
         self.translation_rotation_only_var.set(self.params.get("translation_rotation_only", False))
         ttk.Checkbutton(
@@ -346,14 +513,6 @@ class PersistentMonitorUI:
             text="Restrict Affine: Translation + Rotation only",
             variable=self.translation_rotation_only_var
         ).pack(anchor="w")
-
-        self.save_straightened_var.set(self.params.get("save_straightened_roi", True))
-        ttk.Checkbutton(
-            misc_frame,
-            text="Save straightened ROI images",
-            variable=self.save_straightened_var
-        ).pack(anchor="w")
-
 
         # Confirm Save
         ttk.Button(right_controls, text="Confirm", command=self.save_params).pack(pady=10, fill="x")
@@ -374,7 +533,7 @@ class PersistentMonitorUI:
         button_frame = tk.Frame(right_controls)
         button_frame.pack(pady=10, fill="x")
         ttk.Button(button_frame, text="Refresh", command=self.refresh_data).pack(side=tk.LEFT, expand=True, fill="x", padx=(0, 5))
-        ttk.Button(button_frame, text="Reset Data Folders", command=self.clear_datamanagement).pack(side=tk.LEFT, expand=True, fill="x", padx=(5, 0))
+        ttk.Button(button_frame, text="Rollback From Section...", command=self.clear_datamanagement).pack(side=tk.LEFT, expand=True, fill="x", padx=(5, 0))
         ttk.Button(
             right_controls,
             text="Reselect Autofocus Area Next Section",
@@ -434,6 +593,45 @@ class PersistentMonitorUI:
         make_param_input(af_frame, "Max Attempts", "af_max_attempts")
         make_param_input(af_frame, "Half Range (m)", "af_half_range")
         make_param_input(af_frame, "Step Size (m)", "af_step")
+        make_param_input(af_frame, "ROI safety margin (um)", "autofocus_roi_margin_um")
+        row_af_policy = ttk.Frame(af_frame); row_af_policy.pack(fill="x", pady=2)
+        ttk.Label(row_af_policy, text="AF policy").pack(side=tk.LEFT)
+        self.autofocus_policy_var = tk.StringVar(
+            value=self.params.get("autofocus_policy", "external_overview_only")
+        )
+        ttk.OptionMenu(
+            row_af_policy,
+            self.autofocus_policy_var,
+            self.autofocus_policy_var.get(),
+            "external_overview_only",
+            "legacy_tile_local",
+        ).pack(side=tk.RIGHT, fill="x", expand=True)
+        self.autofocus_qa_var.set(bool(self.params.get("autofocus_qa_every_section", True)))
+        ttk.Checkbutton(
+            af_frame,
+            text="Require AF QA popup every section",
+            variable=self.autofocus_qa_var,
+        ).pack(anchor="w")
+
+        stitch_frame = make_section(left_controls, "Stitching")
+        self.enable_stitching_var.set(bool(self.params.get("enable_stitching", True)))
+        self.background_stitching_var.set(bool(self.params.get("stitch_in_background", True)))
+        ttk.Checkbutton(
+            stitch_frame, text="Enable automatic full stitch", variable=self.enable_stitching_var
+        ).pack(anchor="w")
+        ttk.Checkbutton(
+            stitch_frame, text="Run stitch in background", variable=self.background_stitching_var
+        ).pack(anchor="w")
+        make_param_input(stitch_frame, "QA preview max dimension", "stitch_preview_max_dimension")
+        row_blend = ttk.Frame(stitch_frame); row_blend.pack(fill="x", pady=2)
+        ttk.Label(row_blend, text="Overlap blend").pack(side=tk.LEFT)
+        self.stitch_blend_var = tk.StringVar(value=self.params.get("stitch_blend", "feather"))
+        ttk.OptionMenu(
+            row_blend, self.stitch_blend_var, self.stitch_blend_var.get(), "feather", "average"
+        ).pack(side=tk.RIGHT)
+        ttk.Button(
+            stitch_frame, text="Stitch Selected Section", command=self.stitch_selected_section
+        ).pack(fill="x", pady=2)
 
         # Auto-Stig Parameters
         stig_frame = make_section(left_controls, "Auto-Stig")
@@ -447,6 +645,45 @@ class PersistentMonitorUI:
         self.image_label.pack(expand=True)
 
         self.render_image()
+
+    def stitch_selected_section(self):
+        section = int(self.current_section)
+        manifest = os.path.join(acquired_folder, f"section_{section:05d}", "tile_manifest.json")
+        if not os.path.exists(manifest):
+            messagebox.showerror(
+                "Stitching", f"No tile manifest exists for section {section}:\n{manifest}", parent=self.root
+            )
+            return
+        output = os.path.join(stitched_folder, f"section_{section:05d}.tif")
+        log_path = os.path.join(str(ACTIVE_PROJECT.logs), f"manual_stitch_section_{section:05d}.log")
+        command = [
+            sys.executable,
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "stitch_tiles.py"),
+            "--manifest", manifest,
+            "--output", output,
+            "--blend", self.stitch_blend_var.get(),
+            "--overwrite",
+        ]
+        try:
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
+            log_stream = open(log_path, "a", encoding="utf-8")
+            process = subprocess.Popen(
+                command,
+                stdout=log_stream,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                close_fds=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            log_stream.close()
+            messagebox.showinfo(
+                "Stitching",
+                f"Started section {section} stitch (PID {process.pid}).\n\n"
+                f"Output: {output}\nLog: {log_path}",
+                parent=self.root,
+            )
+        except Exception as exc:
+            messagebox.showerror("Stitching", str(exc), parent=self.root)
 
     def cycle_display_mode_up(self, event=None):
         idx = self.display_modes.index(self.display_mode.get())
@@ -488,14 +725,19 @@ class PersistentMonitorUI:
             "bbox": bbox_folder,
             "match": match_folder,
             "acquired": acquired_folder,
-            "straightened": straightened_folder
+            "af_qa": qa_folder,
+            "stitched": stitched_folder,
         }
         folder = folder_map.get(display)
         if not folder:
             return None
 
-        for ext in ['.png', '.jpg', '.jpeg', '.tif']:
-            candidate = os.path.join(folder, f"{display}_{idx}{ext}")
+        prefix = {
+            "af_qa": f"af_region_{idx:05d}",
+            "stitched": f"section_{idx:05d}",
+        }.get(display, f"{display}_{idx}")
+        for ext in ['.png', '.jpg', '.jpeg', '.tif', '.tiff']:
+            candidate = os.path.join(folder, f"{prefix}{ext}")
             if os.path.exists(candidate):
                 return candidate
         return None
@@ -510,8 +752,7 @@ class PersistentMonitorUI:
             self.image_label.config(image='', text="Image not found")
             return
         try:
-            img = cv2.imread(img_path)
-            img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+            img = load_display_rgb(img_path)
 
             # --- Keep aspect ratio ---
             max_size = 900

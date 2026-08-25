@@ -10,6 +10,12 @@ import RhDmsUtils as Rh
 import grpc
 
 import os, sys, json, time, re
+import hashlib
+import io
+import subprocess
+import traceback
+import uuid
+from contextlib import redirect_stdout
 import cv2
 import matplotlib.pyplot as plt
 import numpy as np
@@ -22,9 +28,12 @@ from RoiIdentEllPoly import (
     make_rectangle,
     resize_image_to_screen,
 )
-import scipy.ndimage as ndimage
+from project_management import (
+    ProjectManager,
+    next_section_number as next_project_section_number,
+    write_section_manifest,
+)
 import itertools
-import random
 
 G_CLIENT_ID = Rh.GenerateNewClientId()
 metaData = []
@@ -53,14 +62,39 @@ PRE_OVERVIEW_STAGE_TEST_ENABLED = False
 PRE_OVERVIEW_STAGE_TEST_MOVE_UM = 100.0
 USE_CENTERED_OVERVIEW_AUTOFOCUS = False
 CENTERED_AUTOFOCUS_SIZE_UM = 10.0
+ACTIVE_PROJECT = None
+PROJECT_MANAGER = None
 
 # Import-safe defaults.  ``main`` replaces these with monitor settings on each
 # callback, while keeping the geometry helpers directly testable.
 UI_PARAMS = {}
 FOVO = 100.0
+DWELLO = 4.0
+PIXELCO = 4000
 FOVR = 100.0
 PIXELCR = 10000
 DWELLR = 4.0
+MAX_ATTEMPTS = 3
+HALF_RANGE_VAL = 1e-5
+STEP_SIZE = 3e-6
+STIG_EVERY_N = 3
+MAX_ATTEMPTS_STIG = 2
+RANGE_STIG = 1e-6
+STEP_SIZE_STIG = 1e-6
+MAX_LOOKBACK_SECTIONS = 3
+MAX_SKIP_SECTIONS = 3
+stig_counter_path = ""
+skip_counter_path = ""
+shutdown_pending_path = ""
+stage_position_path = ""
+tile_state_path = ""
+pre_overview_reposition_state_path = ""
+autofocus_region_path = ""
+section_context_path = ""
+event_journal_path = ""
+bboxes_folder = ""
+matches_folder = ""
+qa_folder = ""
 SIFT_PARAMS = {
     "edgeThreshold": 10,
     "sigma": 1.6,
@@ -72,11 +106,24 @@ FEATURE_DETECTOR = "FAST_BRIEF"
 # Microscope Communication
 
 def generate_run_af_json(jsons_geo=None, logger=None):
-    """Build the explicit AF command from the saved ROI-relative selection."""
+    """Build the explicit AF command from the external overview selection."""
     af_rect = (
         None if USE_CENTERED_OVERVIEW_AUTOFOCUS
         else autofocus_rectangle_real(jsons_geo, logger=logger)
     )
+    if (
+        af_rect is None
+        and not USE_CENTERED_OVERVIEW_AUTOFOCUS
+        and str(UI_PARAMS.get("autofocus_policy", "external_overview_only"))
+        == "external_overview_only"
+    ):
+        if logger:
+            logger.log(
+                "Autofocus was not issued: external_overview_only requires a valid "
+                "confirmed autofocus rectangle.",
+                level="ERROR",
+            )
+        return build_fail_beam_off_response()
     if af_rect is None:
         af_size_m = float(CENTERED_AUTOFOCUS_SIZE_UM) / 1e6
         af_x_m, af_y_m = 0.0, 0.0
@@ -112,6 +159,12 @@ def generate_run_af_json(jsons_geo=None, logger=None):
             f"offset=({af_x_m * 1e6:.3f}, {af_y_m * 1e6:.3f}) um, "
             f"area={af_w_m * 1e6:.3f}x{af_h_m * 1e6:.3f} um, "
             f"rotation={af_rot:.2f} deg, beam FOV={af_fov_m * 1e6:.3f} um.",
+            level="INFO",
+        )
+        logger.log(
+            "Autofocus uses an offset beam geometry within the overview field; it does not "
+            "issue a stage move. Mosaic stage targets remain referenced to the overview "
+            "centre recorded before autofocus.",
             level="INFO",
         )
     return {
@@ -150,7 +203,32 @@ def generate_run_af_json(jsons_geo=None, logger=None):
     }
 
 
-def generate_run_as_json():
+def generate_run_as_json(jsons_geo=None, logger=None):
+    mapped = autofocus_rectangle_real(jsons_geo, logger=logger) if jsons_geo is not None else None
+    if mapped is not None:
+        af_x_m = mapped["offset_x_um"] * 1e-6
+        af_y_m = mapped["offset_y_um"] * 1e-6
+        af_w_m = mapped["width_um"] * 1e-6
+        af_h_m = mapped["height_um"] * 1e-6
+        af_rot = mapped["rotation_deg"]
+        af_fov_m = max(
+            12e-6,
+            2.0 * (abs(af_x_m) + 0.5 * af_w_m),
+            2.0 * (abs(af_y_m) + 0.5 * af_h_m),
+        )
+    else:
+        af_x_m = af_y_m = 0.0
+        af_w_m = af_h_m = 10e-6
+        af_rot = 0.0
+        af_fov_m = 12e-6
+    if logger:
+        logger.log(
+            "Issuing AutoStig at external AF geometry: "
+            f"offset=({af_x_m * 1e6:.3f}, {af_y_m * 1e6:.3f}) um, "
+            f"size={af_w_m * 1e6:.3f}x{af_h_m * 1e6:.3f} um, "
+            f"rotation={af_rot:.2f} deg.",
+            level="INFO",
+        )
     return {
         "Status": {
             "Command": "Continue"
@@ -159,18 +237,18 @@ def generate_run_as_json():
             "StackName": "As",
             "Settings": {
                 "Shape": {
-                    "Beam": {"Name": "SEM", "Fov": {"Value": 12E-6, "Unit": "m" }},
+                    "Beam": {"Name": "SEM", "Fov": {"Value": af_fov_m, "Unit": "m" }},
                     "Probe": {"Id": "Do not change"},
                     "Geometries": [
                         {
                             "Rectangle": {
-                                "Rotation": {"Unit": "deg", "Value": 0.0},
+                                "Rotation": {"Unit": "deg", "Value": af_rot},
                                 "Offset": {
-                                    "X": {"Unit": "m", "Value": 0.0},
-                                    "Y": {"Unit": "m", "Value": 0.0}
+                                    "X": {"Unit": "m", "Value": af_x_m},
+                                    "Y": {"Unit": "m", "Value": af_y_m}
                                 },
-                                "Width": {"Unit": "m", "Value": 10E-6},
-                                "Height": {"Unit": "m", "Value": 10E-6}
+                                "Width": {"Unit": "m", "Value": af_w_m},
+                                "Height": {"Unit": "m", "Value": af_h_m}
                             }
                         }
                     ]
@@ -292,12 +370,35 @@ def write_json_atomic(path, value):
 def write_tile_state(state_obj):
     try:
         write_json_atomic(tile_state_path, state_obj)
+        return True
     except Exception:
-        pass
+        return False
 
 
 def clear_tile_state():
-    write_tile_state({"active": False})
+    write_tile_state({"schema_version": 2, "active": False})
+
+
+def append_acquisition_event(event_type, **fields):
+    """Append a project-scoped state transition without writing to stdout."""
+    path = globals().get("event_journal_path")
+    if not path:
+        return False
+    event = {
+        "timestamp": datetime.now().isoformat(),
+        "event": str(event_type),
+        "project_id": getattr(ACTIVE_PROJECT, "project_id", None),
+        **fields,
+    }
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as stream:
+            stream.write(json.dumps(event, default=str) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        return True
+    except Exception:
+        return False
 
 
 def read_pre_overview_reposition_state():
@@ -326,7 +427,7 @@ def read_autofocus_region():
     try:
         with open(autofocus_region_path, "r") as f:
             value = json.load(f)
-        if isinstance(value, dict) and int(value.get("version", 0)) == 1:
+        if isinstance(value, dict) and int(value.get("version", 0)) == 2:
             return value
     except Exception:
         pass
@@ -432,7 +533,6 @@ def load_params_from_ui_format(params_path):
         "clahe_grid_y": 8,
         "use_blur": False,
         "blur_kernel": 5,
-        "af_off_area": False,
         "pyramid_levels": 3,
         "pyramid_margin_frac": 0.15,
         "af_max_attempts": 3,
@@ -446,19 +546,33 @@ def load_params_from_ui_format(params_path):
         "max_skip_sections": 3,
         "mosaic_split_x": DEFAULT_MOSAIC_SPLIT_X,
         "mosaic_split_y": DEFAULT_MOSAIC_SPLIT_Y,
+        "mosaic_overlap_x_percent": 10.0,
+        "mosaic_overlap_y_percent": 10.0,
+        "stage_position_tolerance_um": 2.0,
+        "autofocus_policy": "external_overview_only",
+        "autofocus_roi_margin_um": 0.0,
+        "autofocus_qa_every_section": True,
+        "enable_stitching": True,
+        "stitch_in_background": True,
+        "stitch_blend": "feather",
+        "stitch_preview_max_dimension": 3000,
         "remove_scale_shear": False,
         "translation_rotation_only": False,
         "matching_mode": "roi_template",
         "full_overview_scale": 0.5,
         "max_match_features": 50000,
         "bf_max_features": 12000,
-        "save_straightened_roi": True,
     }
 
     if not os.path.exists(params_path):
         return defaults
-    with open(params_path, "r") as f:
-        loaded = json.load(f)
+    try:
+        with open(params_path, "r") as f:
+            loaded = json.load(f)
+        if not isinstance(loaded, dict):
+            return defaults
+    except (OSError, ValueError, TypeError):
+        return defaults
     for k, v in defaults.items():
         if k not in loaded:
             loaded[k] = v
@@ -486,6 +600,25 @@ class Logger:
         """Clear the log file."""
         with open(self.file_path, 'w') as f:
             f.write(f"--- Log cleared at {datetime.now()} ---\n")
+
+
+def update_section_status(section_number, status, logger=None, **fields):
+    """Persist authoritative project section progress without breaking callbacks."""
+    if ACTIVE_PROJECT is None:
+        return None
+    try:
+        value = write_section_manifest(ACTIVE_PROJECT, int(section_number), status, **fields)
+        if logger:
+            logger.log(
+                f"Section manifest: project={ACTIVE_PROJECT.project_id}, "
+                f"section={int(section_number)}, status={status}.",
+                level="INFO",
+            )
+        return value
+    except Exception as exc:
+        if logger:
+            logger.log(f"Could not write section manifest: {exc}", level="ERROR")
+        return None
 
 
 # Feature Detection functions
@@ -1079,7 +1212,14 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
         logger.log("Feature detection did not produce descriptors for both images.", level="WARN")
         return None, None, False, (0, 0), data, None
 
-    max_match_features = max(100, int(UI_PARAMS.get("max_match_features", 50000)))
+    requested_match_features = max(100, int(UI_PARAMS.get("max_match_features", 50000)))
+    max_match_features = min(2**18 - 1, requested_match_features)
+    if max_match_features != requested_match_features:
+        logger.log(
+            f"Capped match descriptors from {requested_match_features} to "
+            f"{max_match_features} for OpenCV matcher index safety.",
+            level="WARN",
+        )
     des1, kp1_full, _ = limit_descriptors(des1, kp1_full, max_match_features)
     des2, kp2_full, _ = limit_descriptors(des2, kp2_full, max_match_features)
 
@@ -1124,7 +1264,11 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
 
     # --- Fallback to BF if too few matches ---
     if len(matches) < MIN_MATCHES_FOR_MODEL:
-        logger.log("FLANN produced < 3 matches falling back to BF (no ratio filter)", level="WARN")
+        logger.log(
+            f"FLANN produced fewer than {MIN_MATCHES_FOR_MODEL} matches; "
+            "falling back to capped BF matching (no ratio filter).",
+            level="WARN",
+        )
 
         rng = np.random.default_rng(BF_SAMPLE_SEED)
         tmp_des = des2_f
@@ -1246,23 +1390,6 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
 
 # Data Management
 
-def save_straightened_image(image, section_number, logger=None):
-    """Persist the inverse-rotated ROI for the monitor's straightened view."""
-    if image is None or not bool(UI_PARAMS.get("save_straightened_roi", True)):
-        return None
-    try:
-        os.makedirs(straightened_folder, exist_ok=True)
-        path = os.path.join(straightened_folder, f"straightened_{int(section_number)}.tif")
-        if not cv2.imwrite(path, normalize_image_for_tiff(image)):
-            raise IOError("cv2.imwrite returned False")
-        if logger:
-            logger.log(f"Saved straightened ROI: {path}", level="INFO")
-        return path
-    except Exception as e:
-        if logger:
-            logger.log(f"Could not save straightened ROI: {e}", level="WARN")
-        return None
-
 def save_features(image_path, cropped_path, roi, jsons, feature_file):
     # Save arrays in a single npz file (fastest for large arrays)
     np.savez(feature_file, cropped_path=cropped_path, roi=roi, jsons=jsons, image_path=image_path)
@@ -1320,11 +1447,13 @@ def draw_overlay(img, name, polys=None, section_number=0, logger=None, interacti
                 if logger: logger.log(f"draw_overlay imshow error: {e}", "WARN")
 
         try:
-            if "BB" in name:
-                out = f"C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\bbox_images\\bbox_{section_number}.tif"
+            if "BB" in name and int(section_number) >= 1:
+                os.makedirs(bboxes_folder, exist_ok=True)
+                out = os.path.join(bboxes_folder, f"bbox_{int(section_number)}.tif")
                 cv2.imwrite(out, disp)
-            elif "MATCHES" in name:
-                out = f"C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement\\match_images\\match_{section_number}.tif"
+            elif "MATCHES" in name and int(section_number) >= 1:
+                os.makedirs(matches_folder, exist_ok=True)
+                out = os.path.join(matches_folder, f"match_{int(section_number)}.tif")
                 cv2.imwrite(out, disp)
         except Exception as e:
             if logger: logger.log(f"draw_overlay save error: {e}", "WARN")
@@ -1468,10 +1597,12 @@ def save_autofocus_selection(imaging_roi, autofocus_roi, logger):
         logger.log("Could not persist the selected autofocus region.", level="ERROR")
         return False
     logger.log(
-        "Saved ROI-relative autofocus region: "
-        f"local offset fractions=({profile['offset_x_fraction']:.6f}, "
-        f"{profile['offset_y_fraction']:.6f}), size fractions="
-        f"({profile['width_fraction']:.6f}, {profile['height_fraction']:.6f}), "
+        "Saved external autofocus region: "
+        f"ROI-frame overview offsets=({profile['offset_x_overview_fraction']:.6f}, "
+        f"{profile['offset_y_overview_fraction']:.6f}), overview size fractions="
+        f"({profile['width_overview_fraction']:.6f}, "
+        f"{profile['height_overview_fraction']:.6f}), relative rotation="
+        f"{profile['relative_rotation_deg']:.2f} deg, "
         f"reference imaging ROI={profile['reference_roi_size_px'][0]}x"
         f"{profile['reference_roi_size_px'][1]} display px.",
         level="INFO",
@@ -1502,8 +1633,27 @@ def selector_roi_from_normalized(image, jsons_geo):
         return None
 
 
-def prompt_and_save_autofocus_on_overview(image, jsons_geo, logger):
-    """Reopen the combined window in AF mode around a locked matched ROI."""
+def selector_autofocus_from_normalized(image, jsons_geo, profile=None):
+    """Convert the mapped external AF geometry to selector display pixels."""
+    mapped = autofocus_rectangle_normalized(jsons_geo, profile=profile)
+    if mapped is None or image is None:
+        return None
+    displayed = resize_image_to_screen(image)
+    height, width = displayed.shape[:2]
+    return make_rectangle(
+        (
+            (float(mapped["offset_x"]) + 0.5) * width,
+            (0.5 - float(mapped["offset_y"])) * height,
+        ),
+        float(mapped["width"]) * width,
+        float(mapped["height"]) * height,
+        float(mapped["rotation_deg"]),
+        role="autofocus",
+    )
+
+
+def prompt_and_save_autofocus_on_overview(image, jsons_geo, logger, existing_profile=None):
+    """Open one combined QA/editor window around the locked matched ROI."""
     imaging_roi = selector_roi_from_normalized(image, jsons_geo)
     if imaging_roi is None:
         logger.log(
@@ -1511,9 +1661,13 @@ def prompt_and_save_autofocus_on_overview(image, jsons_geo, logger):
             level="ERROR",
         )
         return False
+    autofocus_roi = selector_autofocus_from_normalized(image, jsons_geo, existing_profile)
+    initial = [imaging_roi] + ([autofocus_roi] if autofocus_roi is not None else [])
+    action = "review/move" if autofocus_roi is not None else "draw"
     logger.log(
-        "Opening combined ROI selector in autofocus-only mode. The matched green imaging ROI "
-        "is locked; draw the yellow autofocus rectangle (A), then press Q or Enter.",
+        "AF QA popup opening: matched imaging ROI is green and locked; "
+        f"{action} the yellow external autofocus rectangle, then press Q/Enter. "
+        "The AF rectangle must be inside the overview and outside the ROI.",
         level="INFO",
     )
     selected_rois, _, _, autofocus_roi = displayAcquisition_ROI(
@@ -1525,18 +1679,19 @@ def prompt_and_save_autofocus_on_overview(image, jsons_geo, logger):
         image,
         overview_fov_um=FOVO,
         collect_autofocus=True,
-        initial_rois=[imaging_roi],
+        initial_rois=initial,
         lock_imaging_roi=True,
+        autofocus_margin_um=float(UI_PARAMS.get("autofocus_roi_margin_um", 0.0)),
     )
     if not selected_rois or autofocus_roi is None:
         logger.log("Combined selector closed without both required rectangles.", level="ERROR")
         return False
-    logger.log("Combined selector confirmed an autofocus rectangle.", level="INFO")
+    logger.log("AF QA popup accepted an external autofocus rectangle.", level="INFO")
     return save_autofocus_selection(selected_rois[0], autofocus_roi, logger)
 
 
 def autofocus_rectangle_normalized(jsons_geo, profile=None):
-    """Map the saved ROI-local AF rectangle onto a matched overview ROI."""
+    """Map the saved external AF rectangle using matched ROI translation/rotation."""
     rect = first_rectangle(jsons_geo)
     if rect is None:
         return None
@@ -1548,13 +1703,12 @@ def autofocus_rectangle_normalized(jsons_geo, profile=None):
     try:
         roi_x = float(rect["Offset"]["X"]["Value"])
         roi_y = float(rect["Offset"]["Y"]["Value"])
-        roi_w = abs(float(rect["Width"]["Value"]))
-        roi_h = abs(float(rect["Height"]["Value"]))
         roi_rot = float(rect["Rotation"]["Value"]) % 360.0
-        local_x = float(profile["offset_x_fraction"]) * roi_w
-        local_y = float(profile["offset_y_fraction"]) * roi_h
-        width = min(roi_w, max(1e-9, float(profile["width_fraction"]) * roi_w))
-        height = min(roi_h, max(1e-9, float(profile["height_fraction"]) * roi_h))
+        local_x = float(profile["offset_x_overview_fraction"])
+        local_y = float(profile["offset_y_overview_fraction"])
+        width = max(1e-9, float(profile["width_overview_fraction"]))
+        height = max(1e-9, float(profile["height_overview_fraction"]))
+        relative_rotation = float(profile.get("relative_rotation_deg", 0.0))
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -1565,7 +1719,7 @@ def autofocus_rectangle_normalized(jsons_geo, profile=None):
         "offset_y": roi_y + local_x * s + local_y * c,
         "width": width,
         "height": height,
-        "rotation_deg": roi_rot,
+        "rotation_deg": (roi_rot + relative_rotation) % 360.0,
     }
 
 
@@ -1574,7 +1728,7 @@ def autofocus_rectangle_real(jsons_geo, logger=None):
     mapped = autofocus_rectangle_normalized(jsons_geo)
     if mapped is None:
         if logger:
-            logger.log("No saved ROI-relative autofocus area; using default AF geometry.", level="WARN")
+            logger.log("No saved external autofocus area is available.", level="ERROR")
         return None
     result = {
         "offset_x_um": mapped["offset_x"] * float(FOVO),
@@ -1585,7 +1739,7 @@ def autofocus_rectangle_real(jsons_geo, logger=None):
     }
     if logger:
         logger.log(
-            "Mapped autofocus area to current ROI: "
+            "Mapped external autofocus area to current overview: "
             f"offset=({result['offset_x_um']:.3f}, {result['offset_y_um']:.3f}) um, "
             f"size={result['width_um']:.3f}x{result['height_um']:.3f} um, "
             f"rotation={result['rotation_deg']:.2f} deg.",
@@ -1594,13 +1748,106 @@ def autofocus_rectangle_real(jsons_geo, logger=None):
     return result
 
 
-def build_mosaic_tiles_real(cx, cy, w, h, rot_deg, split_x, split_y, logger=None):
+def _normalized_rectangle_polygon(image, geometry):
+    """Return four OpenCV screen-coordinate corners for normalized geometry."""
+    height, width = image.shape[:2]
+    center = (
+        (float(geometry["offset_x"]) + 0.5) * width,
+        (0.5 - float(geometry["offset_y"])) * height,
+    )
+    size = (float(geometry["width"]) * width, float(geometry["height"]) * height)
+    return cv2.boxPoints((center, size, -float(geometry["rotation_deg"]))).astype(np.float32)
+
+
+def validate_and_save_autofocus_qa(image, jsons_geo, section_number, logger):
+    """Validate mapped external AF, save its QA overlay, and log exact geometry."""
+    mapped = autofocus_rectangle_normalized(jsons_geo)
+    roi = first_rectangle(jsons_geo)
+    if mapped is None or roi is None:
+        logger.log("AF QA failed: missing ROI or external autofocus geometry.", level="ERROR")
+        return False
+    roi_geometry = {
+        "offset_x": float(roi["Offset"]["X"]["Value"]),
+        "offset_y": float(roi["Offset"]["Y"]["Value"]),
+        "width": abs(float(roi["Width"]["Value"])),
+        "height": abs(float(roi["Height"]["Value"])),
+        "rotation_deg": float(roi["Rotation"]["Value"]),
+    }
+    af_poly = _normalized_rectangle_polygon(image, mapped)
+    roi_poly = _normalized_rectangle_polygon(image, roi_geometry)
+    margin_um = max(0.0, float(UI_PARAMS.get("autofocus_roi_margin_um", 0.0)))
+    margin_norm = margin_um / max(1e-12, float(FOVO))
+    protected_roi_geometry = {
+        **roi_geometry,
+        "width": roi_geometry["width"] + 2.0 * margin_norm,
+        "height": roi_geometry["height"] + 2.0 * margin_norm,
+    }
+    protected_roi_poly = _normalized_rectangle_polygon(image, protected_roi_geometry)
+    height, width = image.shape[:2]
+    if (
+        np.min(af_poly[:, 0]) < 0 or np.max(af_poly[:, 0]) >= width
+        or np.min(af_poly[:, 1]) < 0 or np.max(af_poly[:, 1]) >= height
+    ):
+        logger.log(
+            f"AF QA failed for section {section_number}: mapped AF polygon leaves the overview: "
+            f"{af_poly.tolist()}",
+            level="ERROR",
+        )
+        return False
+    overlap_area, _ = cv2.intersectConvexConvex(af_poly, protected_roi_poly)
+    if float(overlap_area) > 0.01:
+        logger.log(
+            f"AF QA failed for section {section_number}: AF overlaps the imaging ROI "
+            f"plus its {margin_um:.3f} um safety margin by {float(overlap_area):.2f} px^2.",
+            level="ERROR",
+        )
+        return False
+
+    display = normalize_image_for_tiff(image).copy()
+    if display.dtype != np.uint8:
+        display = cv2.normalize(display, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+    if display.ndim == 2:
+        display = cv2.cvtColor(display, cv2.COLOR_GRAY2BGR)
+    cv2.polylines(display, [np.round(roi_poly).astype(np.int32)], True, (0, 255, 0), 3)
+    cv2.polylines(display, [np.round(af_poly).astype(np.int32)], True, (0, 255, 255), 3)
+    cv2.putText(
+        display,
+        f"Section {int(section_number)}: external AF (yellow), ROI (green)",
+        (20, 40),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.8,
+        (255, 255, 255),
+        2,
+        cv2.LINE_AA,
+    )
+    os.makedirs(qa_folder, exist_ok=True)
+    qa_path = os.path.join(qa_folder, f"af_region_{int(section_number):05d}.tif")
+    if not cv2.imwrite(qa_path, display):
+        logger.log(f"AF QA failed to save overlay: {qa_path}", level="ERROR")
+        return False
+    real = autofocus_rectangle_real(jsons_geo)
+    logger.log(
+        f"AF QA accepted section {int(section_number)}: path={qa_path}; "
+        f"normalized center=({mapped['offset_x']:.6f}, {mapped['offset_y']:.6f}), "
+        f"normalized size=({mapped['width']:.6f}, {mapped['height']:.6f}), "
+        f"physical offset=({real['offset_x_um']:.3f}, {real['offset_y_um']:.3f}) um, "
+        f"physical size={real['width_um']:.3f}x{real['height_um']:.3f} um, "
+        f"rotation={real['rotation_deg']:.2f} deg, ROI safety margin={margin_um:.3f} um; "
+        f"polygon_px={af_poly.tolist()}.",
+        level="INFO",
+    )
+    return True
+
+
+def build_mosaic_tiles_real(
+    cx, cy, w, h, rot_deg, split_x, split_y, logger=None,
+    overlap_x_percent=None, overlap_y_percent=None,
+):
     """
     Build mosaic tiles from a base rectangle in real units (um).
     - split_x = 0 => 1 column, split_x = 2 => 3 columns
     - split_y = 0 => 1 row,    split_y = 2 => 3 rows
-    Overlap rule:
-      overlap = 0.1 * base ROI width, used for X and Y directions.
+    Overlap is independently specified as a percentage of tile width/height.
     Returns list of tuples: (tile_cx, tile_cy, tile_w, tile_h, tile_rot_deg)
     """
     cols = max(1, int(split_x) + 1)
@@ -1611,21 +1858,16 @@ def build_mosaic_tiles_real(cx, cy, w, h, rot_deg, split_x, split_y, logger=None
     if w <= 0 or h <= 0:
         return [(cx, cy, w, h, rot_deg)]
 
-    overlap = max(0.0, 0.1 * w)
-    ox = overlap if cols > 1 else 0.0
-    oy = overlap if rows > 1 else 0.0
-
-    # Keep Y step valid even when ROI is short.
-    if oy >= h:
-        oy = max(0.0, 0.9 * h)
-        if logger:
-            logger.log(
-                f"Mosaic Y overlap clamped to {oy:.4f} um (base overlap exceeded ROI height).",
-                level="WARN"
-            )
-
-    tile_w = w if cols == 1 else (w + (cols - 1) * ox) / cols
-    tile_h = h if rows == 1 else (h + (rows - 1) * oy) / rows
+    if overlap_x_percent is None:
+        overlap_x_percent = UI_PARAMS.get("mosaic_overlap_x_percent", 10.0)
+    if overlap_y_percent is None:
+        overlap_y_percent = UI_PARAMS.get("mosaic_overlap_y_percent", 10.0)
+    px = float(np.clip(float(overlap_x_percent) / 100.0, 0.0, 0.8))
+    py = float(np.clip(float(overlap_y_percent) / 100.0, 0.0, 0.8))
+    tile_w = w if cols == 1 else w / (cols - (cols - 1) * px)
+    tile_h = h if rows == 1 else h / (rows - (rows - 1) * py)
+    ox = tile_w * px if cols > 1 else 0.0
+    oy = tile_h * py if rows > 1 else 0.0
     step_x = 0.0 if cols == 1 else (tile_w - ox)
     step_y = 0.0 if rows == 1 else (tile_h - oy)
 
@@ -1647,7 +1889,11 @@ def build_mosaic_tiles_real(cx, cy, w, h, rot_deg, split_x, split_y, logger=None
 
     if logger:
         logger.log(
-            f"Mosaic enabled: split_x={split_x}, split_y={split_y}, cols={cols}, rows={rows}, tiles={len(tiles)}",
+            f"Mosaic geometry: split_x={split_x}, split_y={split_y}, cols={cols}, rows={rows}, "
+            f"tiles={len(tiles)}, common_angle={float(rot_deg):.3f} deg, "
+            f"tile={tile_w:.4f}x{tile_h:.4f} um, overlap_x={px * 100:.2f}% "
+            f"({ox:.4f} um), overlap_y={py * 100:.2f}% ({oy:.4f} um), "
+            f"step={step_x:.4f}x{step_y:.4f} um.",
             level="INFO"
         )
     return tiles
@@ -1788,7 +2034,7 @@ def handle_pre_overview_grabimage_callback(logger):
     return False
 
 
-def build_centered_tile_roi_json(tile):
+def build_centered_tile_roi_json(tile, acquisition_settings=None):
     """
     Build one ROI imaging command where microscope is already centered on tile.
     Geometry is centered at (0,0) with tile dimensions/rotation.
@@ -1796,36 +2042,14 @@ def build_centered_tile_roi_json(tile):
     tile_w = float(tile["tile_w_um"])
     tile_h = float(tile["tile_h_um"])
     tile_rot = float(tile["tile_rot_deg"])
+    acquisition_settings = acquisition_settings or {}
+    tile_fov_um = float(acquisition_settings.get("roi_fov_um", FOVR))
+    tile_pixel_count = int(acquisition_settings.get("roi_pixel_count", PIXELCR))
+    tile_dwell_us = float(acquisition_settings.get("roi_dwell_us", DWELLR))
 
-    profile = None if USE_CENTERED_OVERVIEW_AUTOFOCUS else read_autofocus_region()
-    if USE_CENTERED_OVERVIEW_AUTOFOCUS:
-        shiftx = 0.0
-        shifty = 0.0
-        af_w = min(tile_w, float(CENTERED_AUTOFOCUS_SIZE_UM))
-        af_h = min(tile_h, float(CENTERED_AUTOFOCUS_SIZE_UM))
-    elif profile:
-        local_x = float(profile.get("offset_x_fraction", 0.0)) * tile_w
-        local_y = float(profile.get("offset_y_fraction", 0.0)) * tile_h
-        theta = np.deg2rad(tile_rot)
-        c, s = np.cos(theta), np.sin(theta)
-        shiftx = local_x * c - local_y * s
-        shifty = local_x * s + local_y * c
-        af_w = max(1e-6, min(tile_w, float(profile.get("width_fraction", 1.0)) * tile_w))
-        af_h = max(1e-6, min(tile_h, float(profile.get("height_fraction", 1.0)) * tile_h))
-    else:
-        shiftx = 0.0
-        shifty = 0.0
-        af_w = tile_w
-        af_h = tile_h
-
-    af_off = (
-        not USE_CENTERED_OVERVIEW_AUTOFOCUS
-        and bool(UI_PARAMS.get("af_off_area", False))
-    )
-    if af_off:
-        shiftx += 2.0 * af_w
-
-    return {
+    af_w = min(tile_w, float(CENTERED_AUTOFOCUS_SIZE_UM))
+    af_h = min(tile_h, float(CENTERED_AUTOFOCUS_SIZE_UM))
+    response = {
         "Status": {
             "Command": "Continue"
         },
@@ -1838,8 +2062,8 @@ def build_centered_tile_roi_json(tile):
                     "CoarseTargetArea": {
                         "Rectangle": {
                             "Offset": {
-                                "X": {"Unit": "um", "Value": shiftx},
-                                "Y": {"Unit": "um", "Value": shifty}
+                                "X": {"Unit": "um", "Value": 0.0},
+                                "Y": {"Unit": "um", "Value": 0.0}
                             },
                             "Width": {"Unit": "um", "Value": af_w},
                             "Height": {"Unit": "um", "Value": af_h},
@@ -1849,8 +2073,8 @@ def build_centered_tile_roi_json(tile):
                     "FineTargetArea": {
                         "Rectangle": {
                             "Offset": {
-                                "X": {"Unit": "um", "Value": shiftx},
-                                "Y": {"Unit": "um", "Value": shifty}
+                                "X": {"Unit": "um", "Value": 0.0},
+                                "Y": {"Unit": "um", "Value": 0.0}
                             },
                             "Width": {"Unit": "um", "Value": af_w},
                             "Height": {"Unit": "um", "Value": af_h},
@@ -1861,7 +2085,7 @@ def build_centered_tile_roi_json(tile):
                 "Image": {
                     "Beam": {
                         "Name": "SEM",
-                        "Fov": {"Value": FOVR, "Unit": "um"},
+                        "Fov": {"Value": tile_fov_um, "Unit": "um"},
                         "ScanRotation": {"Value": 0, "Unit": "deg"}
                     },
                     "Geometries": [
@@ -1880,14 +2104,23 @@ def build_centered_tile_roi_json(tile):
                     "Protocol": {
                         "Id": "",
                         "SimpleImagingContext": {
-                            "Dwell": {"Unit": "us", "Value": DWELLR},
-                            "PixelCount": PIXELCR
+                            "Dwell": {"Unit": "us", "Value": tile_dwell_us},
+                            "PixelCount": tile_pixel_count
                         }
                     }
                 }
             }
         }
     }
+    policy = str(
+        acquisition_settings.get(
+            "autofocus_policy",
+            UI_PARAMS.get("autofocus_policy", "external_overview_only"),
+        )
+    ).strip().lower()
+    if policy != "legacy_tile_local":
+        response["StackImage"]["Settings"].pop("BeamTuningSettings", None)
+    return response
 
 
 def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_folder):
@@ -1914,6 +2147,14 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
             col = local_index % cols
             all_tiles.append((roi_index, row, col, t))
 
+    requested_angles = [float(item[3][4]) % 360.0 for item in all_tiles]
+    if requested_angles and any(
+        abs(((angle - requested_angles[0] + 180.0) % 360.0) - 180.0) > 1e-6
+        for angle in requested_angles[1:]
+    ):
+        logger.log(f"Mosaic rejected: tile angles differ: {requested_angles}", level="ERROR")
+        return build_fail_beam_off_response()
+
     if len(all_tiles) <= 1:
         return None
 
@@ -1925,6 +2166,7 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
         )
         return build_fail_beam_off_response()
 
+    run_uuid = uuid.uuid4().hex
     tiles_payload = []
     for idx, (roi_index, row, col, tile) in enumerate(all_tiles):
         tile_cx_um, tile_cy_um, tile_w_um, tile_h_um, tile_rot_deg = tile
@@ -1933,7 +2175,7 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
         c, s = np.cos(theta), np.sin(theta)
         dx = tile_cx_um - roi_cx_um
         dy = tile_cy_um - roi_cy_um
-        # Inverse rotation: local coordinates inside the straightened ROI.
+        # Resolve stage offsets into the ROI's acquisition-local axes.
         local_x_um = dx * c + dy * s
         local_y_um = -dx * s + dy * c
         sx_m = base_x_m + (tile_cx_um * 1e-6)
@@ -1953,7 +2195,9 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
             "roi_width_um": float(roi_w_um),
             "roi_height_um": float(roi_h_um),
             "stage_x_m": float(sx_m),
-            "stage_y_m": float(sy_m)
+            "stage_y_m": float(sy_m),
+            "status": "pending",
+            "attempt": 0,
         })
 
     sec_dir = os.path.join(aq_output_folder, f"section_{int(section_number):05d}")
@@ -1961,6 +2205,10 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
     manifest_path = os.path.join(sec_dir, "tile_manifest.json")
     try:
         write_json_atomic(manifest_path, {
+                "schema_version": 2,
+                "project_id": getattr(ACTIVE_PROJECT, "project_id", None),
+                "run_uuid": run_uuid,
+                "status": "acquiring",
                 "section_number": int(section_number),
                 "created": datetime.now().isoformat(),
                 "split_x": split_x,
@@ -1969,31 +2217,92 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
                 "rows": rows,
                 "tile_count": len(tiles_payload),
                 "expected_pixel_count": int(PIXELCR),
+                "roi_fov_um": float(FOVR),
+                "roi_dwell_us": float(DWELLR),
+                "autofocus_policy": str(
+                    UI_PARAMS.get("autofocus_policy", "external_overview_only")
+                ),
                 "base_stage_x_m": base_x_m,
                 "base_stage_y_m": base_y_m,
+                "acquisition_rotation_deg": requested_angles[0] if requested_angles else 0.0,
+                "overlap_x_percent": float(UI_PARAMS.get("mosaic_overlap_x_percent", 10.0)),
+                "overlap_y_percent": float(UI_PARAMS.get("mosaic_overlap_y_percent", 10.0)),
                 "tiles": tiles_payload
             })
     except Exception as e:
-        logger.log(f"Could not write tile manifest: {e}", level="WARN")
+        logger.log(f"Could not write tile manifest: {e}", level="ERROR")
+        update_section_status(section_number, "failed", logger, error="tile_manifest_write_failed")
+        return build_fail_beam_off_response()
 
     state = {
+        "schema_version": 2,
         "active": True,
+        "project_id": getattr(ACTIVE_PROJECT, "project_id", None),
+        "run_uuid": run_uuid,
         "section_number": int(section_number),
         "phase": "await_move",
+        "expected_callback": ["MoveStageXy", "Reposition"],
+        "command_sequence": 1,
         "tile_index": 0,
         "tile_count": len(tiles_payload),
         "cols": cols,
         "rows": rows,
         "roi_count": len(rects),
         "expected_pixel_count": int(PIXELCR),
+        "roi_fov_um": float(FOVR),
+        "roi_pixel_count": int(PIXELCR),
+        "roi_dwell_us": float(DWELLR),
+        "autofocus_policy": str(
+            UI_PARAMS.get("autofocus_policy", "external_overview_only")
+        ),
+        "stage_position_tolerance_um": float(
+            UI_PARAMS.get("stage_position_tolerance_um", 2.0)
+        ),
+        "enable_stitching": bool(UI_PARAMS.get("enable_stitching", True)),
+        "stitch_in_background": bool(UI_PARAMS.get("stitch_in_background", True)),
+        "stitch_blend": str(UI_PARAMS.get("stitch_blend", "feather")),
+        "stitch_preview_max_dimension": int(
+            UI_PARAMS.get("stitch_preview_max_dimension", 3000)
+        ),
+        "base_stage_x_m": float(base_x_m),
+        "base_stage_y_m": float(base_y_m),
+        "acquisition_rotation_deg": requested_angles[0] if requested_angles else 0.0,
+        "overlap_x_percent": float(UI_PARAMS.get("mosaic_overlap_x_percent", 10.0)),
+        "overlap_y_percent": float(UI_PARAMS.get("mosaic_overlap_y_percent", 10.0)),
         "tiles": tiles_payload,
         "section_output_dir": sec_dir,
         "manifest_path": manifest_path,
         "created": datetime.now().isoformat()
     }
-    write_tile_state(state)
-
+    tiles_payload[0]["status"] = "move_requested"
+    tiles_payload[0]["move_requested_at"] = datetime.now().isoformat()
+    if not write_tile_state(state):
+        logger.log("Could not persist initial tile state; first stage move withheld.", level="ERROR")
+        update_section_status(section_number, "failed", logger, error="tile_state_write_failed")
+        return build_fail_beam_off_response()
+    if not persist_tile_manifest(state, logger):
+        state["phase"] = "paused_error"
+        state["last_error"] = "tile_manifest_write_failed"
+        write_tile_state(state)
+        update_section_status(section_number, "failed", logger, error="tile_manifest_write_failed")
+        return build_fail_beam_off_response()
+    update_section_status(
+        section_number,
+        "acquiring",
+        logger,
+        run_uuid=run_uuid,
+        tile_manifest_path=manifest_path,
+        tile_count=len(tiles_payload),
+    )
     first = tiles_payload[0]
+    append_acquisition_event(
+        "tile_move_requested",
+        run_uuid=run_uuid,
+        section_number=int(section_number),
+        tile_index=0,
+        command_sequence=1,
+        target_stage_m=[first["stage_x_m"], first["stage_y_m"]],
+    )
     logger.log(
         f"Initialized tile loop for section {section_number} with {len(tiles_payload)} tiles. "
         f"First stage move -> X={first['stage_x_m']} m, Y={first['stage_y_m']} m",
@@ -2104,12 +2413,8 @@ def cordConversion_normalized_to_real(jsons_geo, fov_real):
     else:
         af_x, af_y, af_w, af_h, af_rot = af_base
 
-    af_off = (
-        not USE_CENTERED_OVERVIEW_AUTOFOCUS
-        and bool(UI_PARAMS.get("af_off_area", False))
-    )
-    shiftx = (2.0 * af_w) if af_off else 0.0
-    shifty = 0
+    shiftx = 0.0
+    shifty = 0.0
 
     # Set regions for autofunctions to run, where we shift by this value.
     real_coordinates["StackImage"]["Settings"]["BeamTuningSettings"]["CoarseTargetArea"]["Rectangle"] = {
@@ -2141,6 +2446,9 @@ def cordConversion_normalized_to_real(jsons_geo, fov_real):
             "PixelCount": PIXELCR
         }
     }
+
+    if str(UI_PARAMS.get("autofocus_policy", "external_overview_only")).strip().lower() != "legacy_tile_local":
+        real_coordinates["StackImage"]["Settings"].pop("BeamTuningSettings", None)
 
     return real_coordinates
 
@@ -2189,7 +2497,8 @@ def process_first_image(image_path, img_name, output_folder, section_number, log
     global FOVO
     logger.log(
         "Opening combined ROI selector. Draw the green imaging rectangle with B, switch to "
-        "autofocus mode with A, draw the yellow autofocus rectangle, then press Q or Enter.",
+        "autofocus mode with A, draw the yellow autofocus rectangle outside the green ROI, "
+        "then press Q or Enter.",
         level="INFO",
     )
     rois, scaling_factors, img, autofocus_roi = displayAcquisition_ROI(
@@ -2201,6 +2510,7 @@ def process_first_image(image_path, img_name, output_folder, section_number, log
         image,
         overview_fov_um=FOVO,
         collect_autofocus=True,
+        autofocus_margin_um=float(UI_PARAMS.get("autofocus_roi_margin_um", 0.0)),
     )
 
     if not rois or autofocus_roi is None:
@@ -2251,8 +2561,6 @@ def process_first_image(image_path, img_name, output_folder, section_number, log
     if not cv2.imwrite(cropped_path, cropped_image):
         logger.log(f"Could not save initial cropped template at {cropped_path}.", level="ERROR")
         return []
-    save_straightened_image(cropped_image, section_number, logger=logger)
-
     if not save_autofocus_selection(rois[0], autofocus_roi, logger):
         return []
 
@@ -2952,7 +3260,6 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
     if not cv2.imwrite(cropped_path, cropped_image):
         logger.log(f"Could not save cropped template at {cropped_path}.", level="ERROR")
         return [], False
-    save_straightened_image(cropped_image, section_number, logger=logger)
     save_features(image_path, cropped_path, (top_left, bottom_right), jsons, os.path.join(output_folder, f"metadata_{img_name}"))
 
     for item in jsons:
@@ -2992,6 +3299,8 @@ def overview_files(folder):
 
 
 def next_section_number(output_folder):
+    if ACTIVE_PROJECT is not None:
+        return max(1, int(next_project_section_number(ACTIVE_PROJECT)))
     files = metadata_files(output_folder)
     if not files:
         return 1
@@ -3001,8 +3310,21 @@ def next_section_number(output_folder):
 
 def prepare_overview_section(image, section_number, overview_folder, output_folder, logger):
     """Save an overview, select/match its ROI, and persist callback context."""
+    section_number = int(section_number)
+    if section_number < 1:
+        logger.log(
+            f"Refusing to write overview_{section_number}: section numbers must start at 1.",
+            level="ERROR",
+        )
+        return [], False
     image = normalize_image_for_tiff(image)
-    overview_path = os.path.join(overview_folder, f"overview_{int(section_number)}.tif")
+    overview_path = os.path.abspath(os.path.join(overview_folder, f"overview_{section_number}.tif"))
+    profile_before_match = read_autofocus_region()
+    logger.log(
+        f"Writing overview: project={getattr(ACTIVE_PROJECT, 'project_id', 'unscoped')}, "
+        f"section={section_number}, source={os.path.abspath(__file__)}, path={overview_path}.",
+        level="INFO",
+    )
     if not cv2.imwrite(overview_path, image):
         logger.log(f"Could not save overview image at {overview_path}.", level="ERROR")
         return [], False
@@ -3021,33 +3343,82 @@ def prepare_overview_section(image, section_number, overview_folder, output_fold
     if not matched_ok:
         return [], False
 
-    if not USE_CENTERED_OVERVIEW_AUTOFOCUS and read_autofocus_region() is None:
+    current_profile = read_autofocus_region()
+    if not USE_CENTERED_OVERVIEW_AUTOFOCUS and current_profile is None:
         logger.log(
-            "No saved autofocus region exists; selection is required before autofocus can run.",
+            "No version-2 external autofocus region exists; selection is required before autofocus can run.",
             level="INFO",
         )
         if not prompt_and_save_autofocus_on_overview(image, jsons_geo, logger):
             return [], False
-    elif not USE_CENTERED_OVERVIEW_AUTOFOCUS:
-        profile = read_autofocus_region()
+    elif (
+        not USE_CENTERED_OVERVIEW_AUTOFOCUS
+        and profile_before_match is not None
+        and bool(UI_PARAMS.get("autofocus_qa_every_section", True))
+    ):
         logger.log(
-            "Reusing saved ROI-relative autofocus region: "
-            f"local offset fractions=({float(profile.get('offset_x_fraction', 0.0)):.6f}, "
-            f"{float(profile.get('offset_y_fraction', 0.0)):.6f}), size fractions="
-            f"({float(profile.get('width_fraction', 1.0)):.6f}, "
-            f"{float(profile.get('height_fraction', 1.0)):.6f}).",
+            f"Section {section_number}: requiring AF QA confirmation immediately before autofocus.",
             level="INFO",
         )
+        if not prompt_and_save_autofocus_on_overview(
+            image, jsons_geo, logger, existing_profile=current_profile
+        ):
+            return [], False
+
+    if not USE_CENTERED_OVERVIEW_AUTOFOCUS:
+        if not validate_and_save_autofocus_qa(image, jsons_geo, section_number, logger):
+            return [], False
 
     context = {
         "section_number": int(section_number),
         "overview_path": overview_path,
         "roi_geometries": jsons_geo,
+        "acquisition_settings": {
+            "overview_fov_um": float(FOVO),
+            "roi_fov_um": float(FOVR),
+            "roi_pixel_count": int(PIXELCR),
+            "roi_dwell_us": float(DWELLR),
+            "mosaic_split_x": int(
+                UI_PARAMS.get("mosaic_split_x", DEFAULT_MOSAIC_SPLIT_X)
+            ),
+            "mosaic_split_y": int(
+                UI_PARAMS.get("mosaic_split_y", DEFAULT_MOSAIC_SPLIT_Y)
+            ),
+            "mosaic_overlap_x_percent": float(
+                UI_PARAMS.get("mosaic_overlap_x_percent", 10.0)
+            ),
+            "mosaic_overlap_y_percent": float(
+                UI_PARAMS.get("mosaic_overlap_y_percent", 10.0)
+            ),
+            "stage_position_tolerance_um": float(
+                UI_PARAMS.get("stage_position_tolerance_um", 2.0)
+            ),
+            "autofocus_policy": str(
+                UI_PARAMS.get("autofocus_policy", "external_overview_only")
+            ),
+            "stig_every_n": int(STIG_EVERY_N),
+            "as_max_attempts": int(MAX_ATTEMPTS_STIG),
+            "as_convergence": float(RANGE_STIG),
+            "as_step": float(STEP_SIZE_STIG),
+            "enable_stitching": bool(UI_PARAMS.get("enable_stitching", True)),
+            "stitch_in_background": bool(UI_PARAMS.get("stitch_in_background", True)),
+            "stitch_blend": str(UI_PARAMS.get("stitch_blend", "feather")),
+            "stitch_preview_max_dimension": int(
+                UI_PARAMS.get("stitch_preview_max_dimension", 3000)
+            ),
+        },
         "prepared_at": datetime.now().isoformat(),
     }
     if not write_section_context(context):
         logger.log("Could not persist the prepared section context.", level="ERROR")
         return [], False
+    update_section_status(
+        section_number,
+        "prepared",
+        logger,
+        overview_path=overview_path,
+        prepared_at=context["prepared_at"],
+    )
     return jsons_geo, True
 
 
@@ -3060,10 +3431,20 @@ def get_image_from_DMS(acqId, logger):
             dms_stub = Rh.RhodiumDataModel_grpc.ModelManagementStub(dms_channel)
             # Display the acquisition image and allow user to select ROIs
             
-            buffer = Rh.GetAquisitionAsImageBuffer(acquisitionId=acqId, dms_stub=dms_stub, clientId=G_CLIENT_ID)
+            captured = io.StringIO()
+            with redirect_stdout(captured):
+                buffer = Rh.GetAquisitionAsImageBuffer(
+                    acquisitionId=acqId, dms_stub=dms_stub, clientId=G_CLIENT_ID
+                )
+            rhodium_text = captured.getvalue().strip()
+            if rhodium_text:
+                logger.log(f"Suppressed RhDmsUtils stdout: {rhodium_text}", level="WARN")
             
             if buffer is None:
-                print(f'ERROR: Could not get image buffer for name="Pic" acquisitionId="{acqId}"') # changed
+                logger.log(
+                    f'Could not get DMS image buffer for acquisitionId="{acqId}".',
+                    level="ERROR",
+                )
                 return []
             logger.log("got image")
             # RhDmsUtils already returns (height, width).  Passing that tuple to
@@ -3071,7 +3452,8 @@ def get_image_from_DMS(acqId, logger):
             return np.asarray(buffer)
 
     except grpc.RpcError as e:
-        Rh.handle_gRPC_error(e)
+        logger.log(f"DMS gRPC error: code={e.code()}, details={e.details()}", level="ERROR")
+        return []
 
 
 # Functions for different cases
@@ -3158,7 +3540,7 @@ def _parse_stage_position_m(term: str):
         return None
 
 
-def handle_matching_failure_response(logger):
+def handle_matching_failure_response(logger, section_number=None):
     """
     Decide whether to skip section (Finish) or stop run (Fail + beam off)
     based on consecutive mismatch attempts and MAX_SKIP_SECTIONS.
@@ -3173,6 +3555,8 @@ def handle_matching_failure_response(logger):
             level="ERROR"
         )
         write_shutdown_pending(True)
+        if section_number is not None:
+            update_section_status(section_number, "failed", logger, error="matching_failed_skip_limit")
         return build_fail_beam_off_response()
 
     write_skip_counter(skip_cnt + 1)
@@ -3180,6 +3564,8 @@ def handle_matching_failure_response(logger):
         f"Skipping current section due to mismatch (counter={skip_cnt + 1}/{max_skip}).",
         level="WARN"
     )
+    if section_number is not None:
+        update_section_status(section_number, "skipped", logger, reason="matching_failed")
     return build_finish_response()
 
 
@@ -3211,10 +3597,10 @@ def normalize_image_for_tiff(image):
     return np.ascontiguousarray(arr)
 
 
-def expected_tile_content_pixel_shape(tile, pixel_count):
-    """Expected straightened tile content size before rotation expands its raster."""
+def expected_tile_content_pixel_shape(tile, pixel_count, fov_um=None):
+    """Expected requested rectangle size before rotation expands the raw raster."""
     try:
-        fov_um = float(FOVR)
+        fov_um = float(FOVR if fov_um is None else fov_um)
         tile_w_um = float(tile.get("tile_w_um", 0.0))
         tile_h_um = float(tile.get("tile_h_um", 0.0))
         pixel_count = int(pixel_count)
@@ -3229,9 +3615,9 @@ def expected_tile_content_pixel_shape(tile, pixel_count):
     return expected_w, expected_h
 
 
-def expected_tile_pixel_shape(tile, pixel_count):
+def expected_tile_pixel_shape(tile, pixel_count, fov_um=None):
     """Expected DMS raster extent for a possibly rotated rectangular tile."""
-    content_w, content_h = expected_tile_content_pixel_shape(tile, pixel_count)
+    content_w, content_h = expected_tile_content_pixel_shape(tile, pixel_count, fov_um)
     if content_w is None or content_h is None:
         return None, None
 
@@ -3246,13 +3632,17 @@ def expected_tile_pixel_shape(tile, pixel_count):
     return raster_w, raster_h
 
 
-def validate_tile_image_shape(image, tile, expected_pixel_count, logger, tile_label):
+def validate_tile_image_shape(
+    image, tile, expected_pixel_count, logger, tile_label, expected_fov_um=None
+):
     if image is None or not hasattr(image, "shape") or len(image.shape) < 2:
         logger.log(f"{tile_label}: invalid tile image array.", level="ERROR")
         return False
 
     h, w = image.shape[:2]
-    expected_w, expected_h = expected_tile_pixel_shape(tile, expected_pixel_count)
+    expected_w, expected_h = expected_tile_pixel_shape(
+        tile, expected_pixel_count, expected_fov_um
+    )
     if expected_w is None or expected_h is None:
         logger.log(f"{tile_label}: saved image size is {w}x{h} px.", level="INFO")
         return True
@@ -3276,55 +3666,6 @@ def validate_tile_image_shape(image, tile, expected_pixel_count, logger, tile_la
     return True
 
 
-def straighten_tile_image(image, tile, expected_pixel_count, logger=None, tile_label="Tile"):
-    """Inverse-rotate a DMS tile raster to the requested rectangular tile content."""
-    content_w, content_h = expected_tile_content_pixel_shape(tile, expected_pixel_count)
-    if content_w is None or content_h is None:
-        return image
-
-    rotation_deg = normalize_angle_deg(float(tile.get("tile_rot_deg", 0.0)))
-    raw_h, raw_w = image.shape[:2]
-    if rotation_deg == 0.0 and (raw_w, raw_h) == (content_w, content_h):
-        return image
-
-    cx = 0.5 * raw_w
-    cy_screen = 0.5 * raw_h
-    top_left_yup = (
-        cx - 0.5 * content_w,
-        raw_h - (cy_screen - 0.5 * content_h),
-    )
-    bottom_right_yup = (
-        cx + 0.5 * content_w,
-        raw_h - (cy_screen + 0.5 * content_h),
-    )
-    # Fibics' positive geometry angle is y-up.  The returned y-down raster is
-    # therefore visually rotated in the opposite direction; this crop helper's
-    # screen-space transform takes the original Fibics angle to undo it.
-    image_rotation = rotation_deg
-    straightened = crop_rotated_from_yup(
-        image,
-        top_left_yup,
-        bottom_right_yup,
-        image_rotation,
-        logger=logger,
-    )
-    if straightened is None:
-        if logger:
-            logger.log(
-                f"{tile_label}: could not straighten rotated tile; saving its raw raster.",
-                level="WARN",
-            )
-        return image
-
-    if logger:
-        logger.log(
-            f"{tile_label}: straightened DMS raster {raw_w}x{raw_h} px to "
-            f"{straightened.shape[1]}x{straightened.shape[0]} px.",
-            level="INFO",
-        )
-    return straightened
-
-
 def tile_filename(tile):
     roi_index = int(tile.get("roi_index", 0)) + 1
     row = int(tile.get("row", 0)) + 1
@@ -3336,10 +3677,14 @@ def tile_filename(tile):
 def persist_tile_manifest(state, logger=None):
     manifest_path = state.get("manifest_path")
     if not manifest_path:
-        return
+        return False
 
     try:
         write_json_atomic(manifest_path, {
+                "schema_version": int(state.get("schema_version", 2)),
+                "project_id": state.get("project_id"),
+                "run_uuid": state.get("run_uuid"),
+                "status": state.get("status", "acquiring"),
                 "section_number": int(state.get("section_number", 0)),
                 "created": state.get("created"),
                 "updated": datetime.now().isoformat(),
@@ -3350,34 +3695,57 @@ def persist_tile_manifest(state, logger=None):
                 "roi_count": int(state.get("roi_count", 1)),
                 "tile_count": int(state.get("tile_count", len(state.get("tiles", [])))),
                 "expected_pixel_count": int(state.get("expected_pixel_count", 0)),
+                "roi_fov_um": state.get("roi_fov_um"),
+                "roi_dwell_us": state.get("roi_dwell_us"),
+                "autofocus_policy": state.get("autofocus_policy"),
+                "stage_position_tolerance_um": state.get("stage_position_tolerance_um"),
+                "base_stage_x_m": state.get("base_stage_x_m"),
+                "base_stage_y_m": state.get("base_stage_y_m"),
+                "acquisition_rotation_deg": state.get("acquisition_rotation_deg"),
+                "overlap_x_percent": state.get(
+                    "overlap_x_percent", UI_PARAMS.get("mosaic_overlap_x_percent", 10.0)
+                ),
+                "overlap_y_percent": state.get(
+                    "overlap_y_percent", UI_PARAMS.get("mosaic_overlap_y_percent", 10.0)
+                ),
                 "contact_sheet_path": state.get("contact_sheet_path"),
                 "contact_sheet_shape": state.get("contact_sheet_shape"),
                 "mosaic_paths": state.get("mosaic_paths", []),
+                "stitch_settings": {
+                    "enabled": bool(state.get("enable_stitching", True)),
+                    "background": bool(state.get("stitch_in_background", True)),
+                    "blend": state.get("stitch_blend", "feather"),
+                    "preview_max_dimension": state.get(
+                        "stitch_preview_max_dimension", 3000
+                    ),
+                },
                 "tiles": state.get("tiles", [])
             })
+        return True
     except Exception as e:
         if logger:
-            logger.log(f"Could not update tile manifest: {e}", level="WARN")
+            logger.log(f"Could not update tile manifest: {e}", level="ERROR")
+        return False
 
 
-def save_tile_image_and_update_state(state, tile_index, imagei, logger):
+def save_tile_image_and_update_state(state, tile_index, imagei, image_id, logger):
     tiles = state.get("tiles", [])
     tile = tiles[tile_index]
     tile_label = f"Tile {tile_index + 1}/{len(tiles)}"
     expected_pixel_count = int(state.get("expected_pixel_count", PIXELCR))
+    expected_fov_um = float(state.get("roi_fov_um", FOVR))
 
     raw_image = normalize_image_for_tiff(imagei)
-    if not validate_tile_image_shape(raw_image, tile, expected_pixel_count, logger, tile_label):
+    if not validate_tile_image_shape(
+        raw_image,
+        tile,
+        expected_pixel_count,
+        logger,
+        tile_label,
+        expected_fov_um,
+    ):
         return False
-    image_to_save = normalize_image_for_tiff(
-        straighten_tile_image(
-            raw_image,
-            tile,
-            expected_pixel_count,
-            logger=logger,
-            tile_label=tile_label,
-        )
-    )
+    image_to_save = raw_image
 
     sec_dir = state.get("section_output_dir")
     os.makedirs(sec_dir, exist_ok=True)
@@ -3387,8 +3755,12 @@ def save_tile_image_and_update_state(state, tile_index, imagei, logger):
         return False
 
     h, w = image_to_save.shape[:2]
-    expected_w, expected_h = expected_tile_content_pixel_shape(tile, expected_pixel_count)
-    expected_raw_w, expected_raw_h = expected_tile_pixel_shape(tile, expected_pixel_count)
+    expected_w, expected_h = expected_tile_content_pixel_shape(
+        tile, expected_pixel_count, expected_fov_um
+    )
+    expected_raw_w, expected_raw_h = expected_tile_pixel_shape(
+        tile, expected_pixel_count, expected_fov_um
+    )
     if expected_w is not None and expected_h is not None:
         tile["expected_image_shape"] = [int(expected_h), int(expected_w)]
     if expected_raw_w is not None and expected_raw_h is not None:
@@ -3397,147 +3769,264 @@ def save_tile_image_and_update_state(state, tile_index, imagei, logger):
     tile["image_path"] = tile_path
     tile["image_shape"] = [int(h), int(w)] if image_to_save.ndim == 2 else [int(h), int(w), int(image_to_save.shape[2])]
     tile["saved"] = True
+    tile["status"] = "saved"
+    tile["image_id"] = str(image_id)
     tile["saved_at"] = datetime.now().isoformat()
+    try:
+        digest = hashlib.sha256()
+        with open(tile_path, "rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        tile["sha256"] = digest.hexdigest()
+    except OSError as exc:
+        logger.log(f"{tile_label}: could not hash saved image: {exc}", level="WARN")
     tiles[tile_index] = tile
     state["tiles"] = tiles
-    write_tile_state(state)
-    persist_tile_manifest(state, logger)
-    logger.log(f"Saved {tile_label}: {tile_path} ({w}x{h} px)", level="INFO")
+    state.setdefault("consumed_image_ids", []).append(str(image_id))
+    if not write_tile_state(state):
+        logger.log(f"{tile_label}: tile state could not be persisted after save.", level="ERROR")
+        return False
+    if not persist_tile_manifest(state, logger):
+        return False
+    append_acquisition_event(
+        "tile_saved",
+        run_uuid=state.get("run_uuid"),
+        section_number=state.get("section_number"),
+        tile_index=tile_index,
+        image_id=str(image_id),
+        image_path=tile_path,
+        image_shape=tile["image_shape"],
+        sha256=tile.get("sha256"),
+    )
+    logger.log(
+        f"Saved raw {tile_label}: image_id={image_id}, path={tile_path}, "
+        f"shape={tile['image_shape']}, sha256={tile.get('sha256', 'unavailable')}",
+        level="INFO",
+    )
     return True
 
 
-def _pad_image_to(image, target_h, target_w):
-    """Pad only the bottom/right edges, preserving TIFF dtype and channels."""
-    h, w = image.shape[:2]
-    return cv2.copyMakeBorder(
-        image,
-        0, max(0, int(target_h) - h),
-        0, max(0, int(target_w) - w),
-        borderType=cv2.BORDER_CONSTANT,
-        value=0,
+def write_tile_contact_sheet(state, aq_output_folder, logger):
+    """Create a geometry-aware QA preview from raw rotated tile rasters."""
+    section_number = int(state.get("section_number", 0))
+    manifest_path = state.get("manifest_path")
+    if section_number < 1 or not manifest_path:
+        return None
+    state["status"] = "tiles_complete"
+    if not persist_tile_manifest(state, logger):
+        return None
+    preview_path = os.path.abspath(os.path.join(aq_output_folder, f"acquired_{section_number}.tif"))
+    try:
+        from stitch_tiles import stitch_manifest
+
+        report = stitch_manifest(
+            manifest_path,
+            preview_path,
+            preview_max_dimension=int(
+                state.get(
+                    "stitch_preview_max_dimension",
+                    UI_PARAMS.get("stitch_preview_max_dimension", 3000),
+                )
+            ),
+            blend=str(state.get("stitch_blend", UI_PARAMS.get("stitch_blend", "feather"))),
+            overwrite=True,
+        )
+        state["contact_sheet_path"] = preview_path
+        state["contact_sheet_shape"] = report.get("output_shape")
+        state["mosaic_paths"] = [preview_path]
+        state["preview_report"] = report
+        if not write_tile_state(state):
+            logger.log("Could not persist tile state after preview stitching.", level="ERROR")
+            return None
+        if not persist_tile_manifest(state, logger):
+            return None
+        logger.log(
+            f"Saved geometry-aware raw-tile QA preview: {preview_path}; "
+            f"shape={report.get('output_shape')}, scale={report.get('preview_scale')}.",
+            level="INFO",
+        )
+        return preview_path
+    except Exception as exc:
+        logger.log(f"Failed to build geometry-aware tile preview: {exc}", level="ERROR")
+        return None
+
+
+def enqueue_full_stitch(state, logger):
+    """Queue and optionally launch the full-resolution stitch in another process."""
+    if not bool(state.get("enable_stitching", UI_PARAMS.get("enable_stitching", True))):
+        logger.log("Automatic full-resolution stitching is disabled in monitor settings.", level="INFO")
+        return None
+    if ACTIVE_PROJECT is None:
+        logger.log("Cannot queue stitching without an active project.", level="ERROR")
+        return None
+    section_number = int(state.get("section_number", 0))
+    run_uuid = str(state.get("run_uuid") or uuid.uuid4().hex)
+    manifest_path = os.path.abspath(str(state.get("manifest_path")))
+    output_path = os.path.abspath(
+        os.path.join(str(ACTIVE_PROJECT.stitched), f"section_{section_number:05d}.tif")
+    )
+    pending_dir = ACTIVE_PROJECT.stitch_jobs / "pending"
+    pending_dir.mkdir(parents=True, exist_ok=True)
+    job_path = pending_dir / f"section_{section_number:05d}_{run_uuid}.json"
+    job = {
+        "schema_version": 1,
+        "status": "pending",
+        "project_id": ACTIVE_PROJECT.project_id,
+        "run_uuid": run_uuid,
+        "section_number": section_number,
+        "manifest_path": manifest_path,
+        "output_path": output_path,
+        "blend": str(state.get("stitch_blend", UI_PARAMS.get("stitch_blend", "feather"))),
+        "created": datetime.now().isoformat(),
+    }
+    write_json_atomic(str(job_path), job)
+    logger.log(
+        f"Queued full-resolution stitch: section={section_number}, job={job_path}, "
+        f"manifest={manifest_path}, output={output_path}.",
+        level="INFO",
+    )
+    append_acquisition_event(
+        "stitch_queued",
+        run_uuid=run_uuid,
+        section_number=section_number,
+        job_path=str(job_path),
+        output_path=output_path,
     )
 
-
-def _trim_mosaic_overlap(tile, image, rows, cols):
-    """Remove half of every shared overlap so pixels occur once in the mosaic."""
-    row = int(tile["row"])
-    col = int(tile["col"])
-    h, w = image.shape[:2]
-    tile_w_um = float(tile.get("tile_w_um", 0.0))
-    tile_h_um = float(tile.get("tile_h_um", 0.0))
-    roi_w_um = float(tile.get("roi_width_um", tile_w_um))
-    roi_h_um = float(tile.get("roi_height_um", tile_h_um))
-
-    overlap_x_um = 0.0 if cols <= 1 else max(0.0, (cols * tile_w_um - roi_w_um) / (cols - 1))
-    overlap_y_um = 0.0 if rows <= 1 else max(0.0, (rows * tile_h_um - roi_h_um) / (rows - 1))
-    overlap_x_px = min(max(0, w - 1), int(round((overlap_x_um / max(tile_w_um, 1e-12)) * w)))
-    overlap_y_px = min(max(0, h - 1), int(round((overlap_y_um / max(tile_h_um, 1e-12)) * h)))
-
-    left = overlap_x_px // 2 if col > 0 else 0
-    right = overlap_x_px - overlap_x_px // 2 if col < cols - 1 else 0
-    top = overlap_y_px // 2 if row > 0 else 0
-    bottom = overlap_y_px - overlap_y_px // 2 if row < rows - 1 else 0
-    return image[top:h - bottom if bottom else h, left:w - right if right else w]
-
-
-def _assemble_one_roi_mosaic(loaded, rows, cols, logger, roi_index):
-    by_position = {}
-    for tile, image in loaded:
-        position = (int(tile.get("row", -1)), int(tile.get("col", -1)))
-        if position in by_position:
-            logger.log(f"ROI {roi_index + 1}: duplicate tile position {position}.", level="ERROR")
-            return None
-        by_position[position] = (tile, image)
-
-    expected = {(r, c) for r in range(rows) for c in range(cols)}
-    if set(by_position) != expected:
-        missing = sorted(expected - set(by_position))
-        extra = sorted(set(by_position) - expected)
-        logger.log(
-            f"ROI {roi_index + 1}: invalid tile grid; missing={missing}, extra={extra}.",
-            level="ERROR"
-        )
-        return None
-
-    row_images = []
-    for row in range(rows):
-        pieces = []
-        for col in range(cols):
-            tile, image = by_position[(row, col)]
-            pieces.append(_trim_mosaic_overlap(tile, image, rows, cols))
-        max_h = max(piece.shape[0] for piece in pieces)
-        pieces = [_pad_image_to(piece, max_h, piece.shape[1]) for piece in pieces]
-        row_images.append(cv2.hconcat(pieces))
-
-    max_w = max(row_image.shape[1] for row_image in row_images)
-    row_images = [_pad_image_to(row_image, row_image.shape[0], max_w) for row_image in row_images]
-    return cv2.vconcat(row_images)
-
-
-def write_tile_contact_sheet(state, aq_output_folder, logger):
-    """Assemble and save overlap-corrected section mosaics from every tile."""
-    tiles = state.get("tiles", [])
-    rows = int(state.get("rows", 1))
-    cols = int(state.get("cols", 1))
-    section_number = int(state.get("section_number", 0))
-    if rows <= 0 or cols <= 0 or not tiles:
-        return None
-
-    seen_indices = set()
-    grouped = {}
-    for tile in tiles:
-        tile_index = int(tile.get("tile_index", -1))
-        if tile_index < 0 or tile_index in seen_indices:
-            logger.log(f"Invalid or duplicate tile_index={tile_index} in mosaic state.", level="ERROR")
-            return None
-        seen_indices.add(tile_index)
-        image_path = tile.get("image_path")
-        if not image_path or not os.path.exists(image_path):
-            logger.log(f"Cannot build mosaic; missing tile image {image_path}", level="ERROR")
-            return None
-        image = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
-        if image is None:
-            logger.log(f"Cannot build mosaic; failed to read {image_path}", level="ERROR")
-            return None
-        roi_index = int(tile.get("roi_index", 0))
-        grouped.setdefault(roi_index, []).append((tile, image))
-
-    os.makedirs(aq_output_folder, exist_ok=True)
-    mosaic_paths = []
-    primary_path = None
-    primary_mosaic = None
-    for roi_index in sorted(grouped):
-        mosaic = _assemble_one_roi_mosaic(grouped[roi_index], rows, cols, logger, roi_index)
-        if mosaic is None:
-            return None
-        if primary_path is None:
-            out_path = os.path.join(aq_output_folder, f"acquired_{section_number}.tif")
-            primary_path = out_path
-            primary_mosaic = mosaic
-        else:
-            out_path = os.path.join(
-                aq_output_folder, f"acquired_{section_number}_roi{roi_index + 1:02d}.tif"
+    script_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stitch_tiles.py")
+    command = [
+        sys.executable,
+        script_path,
+        "--job",
+        str(job_path),
+        "--blend",
+        str(state.get("stitch_blend", UI_PARAMS.get("stitch_blend", "feather"))),
+        "--overwrite",
+    ]
+    stitch_log_path = ACTIVE_PROJECT.logs / f"stitch_section_{section_number:05d}.log"
+    try:
+        log_stream = open(stitch_log_path, "a", encoding="utf-8")
+        if bool(state.get("stitch_in_background", UI_PARAMS.get("stitch_in_background", True))):
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            process = subprocess.Popen(
+                command,
+                stdout=log_stream,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                close_fds=False,
+                creationflags=creationflags,
             )
-        if not cv2.imwrite(out_path, mosaic):
-            logger.log(f"Failed to save complete mosaic at {out_path}", level="ERROR")
-            return None
-        mosaic_paths.append(out_path)
-        logger.log(
-            f"Saved complete ROI {roi_index + 1} mosaic: {out_path} "
-            f"({mosaic.shape[1]}x{mosaic.shape[0]} px)",
-            level="INFO"
-        )
+            log_stream.close()
+            logger.log(
+                f"Started background stitch process pid={process.pid}; log={stitch_log_path}.",
+                level="INFO",
+            )
+        else:
+            completed = subprocess.run(
+                command,
+                stdout=log_stream,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                check=False,
+            )
+            log_stream.close()
+            if completed.returncode != 0:
+                logger.log(
+                    f"Synchronous stitch failed with exit code {completed.returncode}; "
+                    f"see {stitch_log_path}.",
+                    level="ERROR",
+                )
+            else:
+                logger.log(f"Synchronous stitch completed: {output_path}", level="INFO")
+        return str(job_path)
+    except Exception as exc:
+        try:
+            log_stream.close()
+        except Exception:
+            pass
+        job["status"] = "launch_failed"
+        job["error"] = str(exc)
+        write_json_atomic(str(job_path), job)
+        logger.log(f"Could not launch stitch worker: {exc}", level="ERROR")
+        return None
 
-    state["contact_sheet_path"] = primary_path
-    state["contact_sheet_shape"] = list(primary_mosaic.shape)
-    state["mosaic_paths"] = mosaic_paths
+
+def finalize_tile_section(state, logger, aq_output_folder, current_stage_x_m=None, current_stage_y_m=None):
+    """Build QA preview, finalize manifest, and enqueue the full stitch once."""
+    section_number = int(state.get("section_number", 0))
+    run_uuid = state.get("run_uuid")
+    tile_count = int(state.get("tile_count", len(state.get("tiles", []))))
+    contact_sheet_path = write_tile_contact_sheet(state, aq_output_folder, logger)
+    if contact_sheet_path is None:
+        state["phase"] = "paused_error"
+        state["last_error"] = "preview_stitch_failed"
+        write_tile_state(state)
+        update_section_status(section_number, "failed", logger, error="preview_stitch_failed")
+        return build_fail_beam_off_response()
+
+    qa_image = cv2.imread(contact_sheet_path, cv2.IMREAD_UNCHANGED)
+    if qa_image is None:
+        logger.log("Could not read geometry-aware tile preview for QA.", level="ERROR")
+        state["phase"] = "paused_error"
+        state["last_error"] = "preview_read_failed"
+        write_tile_state(state)
+        return build_fail_beam_off_response()
+
+    if handle_QA(qa_image, section_number, logger):
+        logger.log(
+            "All tiles done; section QA passed. Stage remains at the final tile centre; "
+            "no hidden return move is issued.",
+            level="INFO",
+        )
+        state["status"] = "complete"
+        state["phase"] = "complete"
+        state["completed_at"] = datetime.now().isoformat()
+        if not persist_tile_manifest(state, logger):
+            state["phase"] = "paused_error"
+            state["last_error"] = "final_manifest_write_failed"
+            write_tile_state(state)
+            update_section_status(
+                section_number, "failed", logger, error="final_manifest_write_failed"
+            )
+            return build_fail_beam_off_response()
+        stitch_job = enqueue_full_stitch(state, logger)
+        write_stig_counter(read_stig_counter() + 1)
+        write_skip_counter(0)
+        clear_section_context()
+        update_section_status(
+            section_number,
+            "complete",
+            logger,
+            run_uuid=run_uuid,
+            tile_manifest_path=state.get("manifest_path"),
+            preview_path=contact_sheet_path,
+            stitch_job=stitch_job,
+            completed_at=state["completed_at"],
+        )
+        append_acquisition_event(
+            "section_complete",
+            run_uuid=run_uuid,
+            section_number=section_number,
+            tile_count=tile_count,
+            final_stage_m=[current_stage_x_m, current_stage_y_m],
+        )
+        clear_tile_state()
+        return build_finish_response()
+
+    logger.log("All tiles done; section QA failed. Section is retained for rollback/review.", level="ERROR")
+    state["status"] = "failed"
+    state["phase"] = "paused_error"
+    state["last_error"] = "section_qa_failed"
     write_tile_state(state)
     persist_tile_manifest(state, logger)
-    save_straightened_image(primary_mosaic, section_number, logger=logger)
-    return primary_path
+    update_section_status(section_number, "failed", logger, error="section_qa_failed")
+    return build_fail_beam_off_response()
 
 
-def handle_active_tile_loop(previous_state, image_id, iteration, logger, output_folder, aq_output_folder):
+def handle_active_tile_loop(
+    previous_state, image_id, iteration, logger, output_folder, aq_output_folder,
+    current_stage_x_m=None, current_stage_y_m=None,
+):
     """
     Handle per-tile state machine when active:
       await_move  -> (MoveStageXy/Reposition callback) -> send centered tile image command
@@ -3549,49 +4038,160 @@ def handle_active_tile_loop(previous_state, image_id, iteration, logger, output_
         return None
 
     section_number = int(state.get("section_number", 0))
+    run_uuid = state.get("run_uuid")
+    active_project_id = getattr(ACTIVE_PROJECT, "project_id", None)
+    if state.get("project_id") not in (None, active_project_id):
+        logger.log(
+            f"Tile state project mismatch: state={state.get('project_id')}, "
+            f"active={active_project_id}. Acquisition paused without consuming callback.",
+            level="ERROR",
+        )
+        return build_fail_beam_off_response()
     tile_index = int(state.get("tile_index", 0))
     tiles = state.get("tiles", [])
     tile_count = int(state.get("tile_count", len(tiles)))
     phase = state.get("phase", "")
 
     if tile_index < 0 or tile_index >= len(tiles):
-        logger.log("Tile state invalid index; clearing tile state.", level="ERROR")
-        clear_tile_state()
+        logger.log("Tile state contains an invalid index; acquisition is paused for rollback.", level="ERROR")
+        state["phase"] = "paused_error"
+        state["last_error"] = "invalid_tile_index"
+        write_tile_state(state)
         return build_fail_beam_off_response()
+
+    # Idempotent crash recovery: a tile recorded as saved with a valid file is
+    # never reacquired merely because the process stopped before index advance.
+    incomplete = [
+        idx for idx, tile in enumerate(tiles)
+        if not (
+            bool(tile.get("saved", False))
+            and tile.get("image_path")
+            and os.path.exists(str(tile.get("image_path")))
+        )
+    ]
+    if not incomplete:
+        logger.log(
+            f"Recovered section {section_number} with all {tile_count} raw tiles already saved; "
+            "resuming final QA/stitch finalization without reacquiring a tile.",
+            level="WARN",
+        )
+        return finalize_tile_section(
+            state, logger, aq_output_folder, current_stage_x_m, current_stage_y_m
+        )
+    if incomplete and tile_index not in incomplete:
+        tile_index = incomplete[0]
+        state["tile_index"] = tile_index
+        state["phase"] = "await_move"
+        state["expected_callback"] = ["MoveStageXy", "Reposition"]
+        tiles[tile_index]["status"] = "move_requested"
+        write_tile_state(state)
+        logger.log(
+            f"Recovered tile journal after restart; first incomplete tile is "
+            f"{tile_index + 1}/{tile_count}.",
+            level="WARN",
+        )
+        return build_reposition_json(tiles[tile_index]["stage_x_m"], tiles[tile_index]["stage_y_m"])
 
     if previous_state in ("MoveStageXy", "Reposition"):
         if phase != "await_move":
             logger.log(
-                f"Tile loop saw state={previous_state} while phase={phase}; waiting for expected callback.",
-                level="WARN"
+                f"Rejected out-of-order tile callback: operation={previous_state}, phase={phase}, "
+                f"run={run_uuid}, section={section_number}, tile={tile_index + 1}.",
+                level="ERROR"
             )
-            return None
+            state["phase"] = "paused_error"
+            state["last_error"] = "out_of_order_move_callback"
+            write_tile_state(state)
+            return build_fail_beam_off_response()
 
         tile = tiles[tile_index]
+        if current_stage_x_m is not None and current_stage_y_m is not None:
+            tile["actual_stage_x_m"] = float(current_stage_x_m)
+            tile["actual_stage_y_m"] = float(current_stage_y_m)
+            dx_um = (float(current_stage_x_m) - float(tile["stage_x_m"])) * 1e6
+            dy_um = (float(current_stage_y_m) - float(tile["stage_y_m"])) * 1e6
+            error_um = float(np.hypot(dx_um, dy_um))
+            tile["stage_error_um"] = error_um
+            tolerance = float(
+                state.get(
+                    "stage_position_tolerance_um",
+                    UI_PARAMS.get("stage_position_tolerance_um", 2.0),
+                )
+            )
+            level = "WARN" if error_um > tolerance else "INFO"
+            logger.log(
+                f"Tile {tile_index + 1}/{tile_count} stage reconciliation: "
+                f"target=({tile['stage_x_m']:.9f}, {tile['stage_y_m']:.9f}) m, "
+                f"actual=({float(current_stage_x_m):.9f}, {float(current_stage_y_m):.9f}) m, "
+                f"delta=({dx_um:.3f}, {dy_um:.3f}) um, error={error_um:.3f} um, "
+                f"tolerance={tolerance:.3f} um.",
+                level=level,
+            )
+        tile["status"] = "acquiring"
+        tile["attempt"] = int(tile.get("attempt", 0)) + 1
+        tile["image_command_issued_at"] = datetime.now().isoformat()
+        state["tiles"][tile_index] = tile
         state["phase"] = "await_image"
-        write_tile_state(state)
+        state["expected_callback"] = ["GrabImage"]
+        state["command_sequence"] = int(state.get("command_sequence", 0)) + 1
+        if not write_tile_state(state):
+            logger.log("Could not persist await_image tile state; imaging command withheld.", level="ERROR")
+            return build_fail_beam_off_response()
+        if not persist_tile_manifest(state, logger):
+            state["phase"] = "paused_error"
+            state["last_error"] = "tile_manifest_write_failed"
+            write_tile_state(state)
+            return build_fail_beam_off_response()
+        append_acquisition_event(
+            "tile_image_requested",
+            run_uuid=run_uuid,
+            section_number=section_number,
+            tile_index=tile_index,
+            command_sequence=state["command_sequence"],
+            actual_stage_m=[current_stage_x_m, current_stage_y_m],
+        )
         logger.log(
-            f"Tile {tile_index + 1}/{tile_count}: sending centered ROI imaging command.",
+            f"Tile {tile_index + 1}/{tile_count}: sending centered raw ROI imaging command; "
+            f"angle={tile['tile_rot_deg']:.3f} deg, AF policy="
+            f"{UI_PARAMS.get('autofocus_policy', 'external_overview_only')}, attempt={tile['attempt']}.",
             level="INFO"
         )
-        return build_centered_tile_roi_json(tile)
+        return build_centered_tile_roi_json(tile, acquisition_settings=state)
 
     if previous_state == "GrabImage":
         if phase != "await_image":
             logger.log(
-                f"Tile loop saw GrabImage while phase={phase}; waiting for expected callback.",
-                level="WARN"
+                f"Rejected out-of-order image callback: image_id={image_id}, phase={phase}, "
+                f"run={run_uuid}, section={section_number}, tile={tile_index + 1}.",
+                level="ERROR"
             )
-            return None
+            state["phase"] = "paused_error"
+            state["last_error"] = "out_of_order_image_callback"
+            write_tile_state(state)
+            return build_fail_beam_off_response()
+        if not image_id or str(image_id) in set(state.get("consumed_image_ids", [])):
+            logger.log(
+                f"Rejected missing/duplicate tile image ID '{image_id}' for tile "
+                f"{tile_index + 1}/{tile_count}.",
+                level="ERROR",
+            )
+            state["phase"] = "paused_error"
+            state["last_error"] = "missing_or_duplicate_image_id"
+            write_tile_state(state)
+            return build_fail_beam_off_response()
 
         imagei = fetch_image_array_from_dms(image_id, logger)
         if imagei is None:
-            logger.log(f"Tile {tile_index + 1}/{tile_count}: image fetch failed; aborting tile loop.", level="ERROR")
-            clear_tile_state()
+            logger.log(f"Tile {tile_index + 1}/{tile_count}: image fetch failed; state paused for recovery.", level="ERROR")
+            state["phase"] = "paused_error"
+            state["last_error"] = "image_fetch_failed"
+            write_tile_state(state)
             return build_fail_beam_off_response()
 
-        if not save_tile_image_and_update_state(state, tile_index, imagei, logger):
-            clear_tile_state()
+        if not save_tile_image_and_update_state(state, tile_index, imagei, image_id, logger):
+            state["phase"] = "paused_error"
+            state["last_error"] = "tile_save_failed"
+            write_tile_state(state)
             return build_fail_beam_off_response()
 
         state = read_tile_state()
@@ -3601,46 +4201,46 @@ def handle_active_tile_loop(previous_state, image_id, iteration, logger, output_
         if tile_index + 1 < len(tiles):
             state["tile_index"] = tile_index + 1
             state["phase"] = "await_move"
-            write_tile_state(state)
+            state["expected_callback"] = ["MoveStageXy", "Reposition"]
+            state["command_sequence"] = int(state.get("command_sequence", 0)) + 1
             nt = tiles[state["tile_index"]]
+            nt["status"] = "move_requested"
+            nt["move_requested_at"] = datetime.now().isoformat()
+            state["tiles"][state["tile_index"]] = nt
+            if not write_tile_state(state):
+                logger.log("Could not persist next-tile move state; move withheld.", level="ERROR")
+                return build_fail_beam_off_response()
+            if not persist_tile_manifest(state, logger):
+                state["phase"] = "paused_error"
+                state["last_error"] = "tile_manifest_write_failed"
+                write_tile_state(state)
+                return build_fail_beam_off_response()
+            append_acquisition_event(
+                "tile_move_requested",
+                run_uuid=run_uuid,
+                section_number=section_number,
+                tile_index=state["tile_index"],
+                command_sequence=state["command_sequence"],
+                target_stage_m=[nt["stage_x_m"], nt["stage_y_m"]],
+            )
             logger.log(
-                f"Tile {state['tile_index'] + 1}/{tile_count}: moving to stage X={nt['stage_x_m']} m, Y={nt['stage_y_m']} m",
+                f"Tile {state['tile_index'] + 1}/{tile_count}: moving to stage "
+                f"X={nt['stage_x_m']} m, Y={nt['stage_y_m']} m; row={nt['row'] + 1}, "
+                f"col={nt['col'] + 1}.",
                 level="INFO"
             )
             return build_reposition_json(nt["stage_x_m"], nt["stage_y_m"])
 
         # Last tile completed: build a section-level preview, run QA once, and finish section.
-        contact_sheet_path = write_tile_contact_sheet(state, aq_output_folder, logger)
-        if contact_sheet_path is None:
-            clear_tile_state()
-            return build_fail_beam_off_response()
+        return finalize_tile_section(
+            state, logger, aq_output_folder, current_stage_x_m, current_stage_y_m
+        )
 
-        qa_image = cv2.imread(contact_sheet_path, cv2.IMREAD_UNCHANGED)
-        if qa_image is None:
-            logger.log("Could not read tile contact sheet for QA.", level="ERROR")
-            clear_tile_state()
-            return build_fail_beam_off_response()
-
-        clear_tile_state()
-        good_image_flag = handle_QA(qa_image, section_number, logger)
-        if good_image_flag:
-            logger.log("All tiles done; section QA passed.", level="INFO")
-            cnt = read_stig_counter()
-            write_stig_counter(cnt + 1)
-            write_skip_counter(0)
-            clear_section_context()
-            return build_finish_response()
-
-        logger.log("All tiles done; section QA failed.", level="WARN")
-        npz_files = metadata_files(output_folder)
-        if not npz_files:
-            return build_fail_beam_off_response()
-        prev_metadata_file = npz_files[-1]
-        full_path = os.path.join(output_folder, prev_metadata_file)
-        _, _, _, prev_jsons = load_features(full_path)
-        return cordConversion_normalized_to_real(prev_jsons, FOVO)
-
-    return None
+    logger.log(
+        f"Active tile run rejected unrelated callback '{previous_state}' in phase '{phase}'.",
+        level="ERROR",
+    )
+    return build_fail_beam_off_response()
 
 def main():
     # Read command-line arguments
@@ -3657,36 +4257,60 @@ def main():
         current_stage_x_m = _parse_stage_position_m(_safe_argv_term(sys.argv, 14, ""))
         current_stage_y_m = _parse_stage_position_m(_safe_argv_term(sys.argv, 20, ""))
 
-    BASE = "C:\\code\\GitHub\\NBIF\\NBIF-precision-imaging\\python\\datamanagement"
-    os.makedirs(BASE, exist_ok=True)
-    overview_folder = f"{BASE}\\overview_images"
-    output_folder = f"{BASE}\\templates_and_metadata"
-    AQoutput_folder = f"{BASE}\\Aquired_ROI"
-    log_output_file = f"{BASE}\\logs"
-    bboxes_folder = f"{BASE}\\bbox_images"
-    matches_folder = f"{BASE}\\match_images"
-    global straightened_folder
-    straightened_folder = f"{BASE}\\straightened_ROI"
+    global PROJECT_MANAGER, ACTIVE_PROJECT
+    PROJECT_MANAGER = ProjectManager()
+    ACTIVE_PROJECT = PROJECT_MANAGER.active()
+    global overview_folder, output_folder, AQoutput_folder, log_output_file
+    global bboxes_folder, matches_folder, qa_folder
+    overview_folder = str(ACTIVE_PROJECT.overview)
+    output_folder = str(ACTIVE_PROJECT.metadata)
+    AQoutput_folder = str(ACTIVE_PROJECT.acquired)
+    log_output_file = str(ACTIVE_PROJECT.logs)
+    bboxes_folder = str(ACTIVE_PROJECT.bboxes)
+    matches_folder = str(ACTIVE_PROJECT.matches)
+    qa_folder = str(ACTIVE_PROJECT.qa)
     global stig_counter_path 
-    stig_counter_path = f"{BASE}\\stig_counter.txt"
+    stig_counter_path = str(ACTIVE_PROJECT.state_file("stig_counter.txt"))
     global skip_counter_path
-    skip_counter_path = f"{BASE}\\skip_counter.txt"
+    skip_counter_path = str(ACTIVE_PROJECT.state_file("skip_counter.txt"))
     global shutdown_pending_path
-    shutdown_pending_path = f"{BASE}\\shutdown_pending.txt"
+    shutdown_pending_path = str(ACTIVE_PROJECT.state_file("shutdown_pending.txt"))
     global stage_position_path
-    stage_position_path = f"{BASE}\\last_stage_position.json"
+    stage_position_path = str(ACTIVE_PROJECT.state_file("last_stage_position.json"))
     global tile_state_path
-    tile_state_path = f"{BASE}\\tile_state.json"
+    tile_state_path = str(ACTIVE_PROJECT.state_file("tile_state.json"))
     global pre_overview_reposition_state_path
-    pre_overview_reposition_state_path = f"{BASE}\\pre_overview_reposition_state.json"
+    pre_overview_reposition_state_path = str(
+        ACTIVE_PROJECT.state_file("pre_overview_reposition_state.json")
+    )
     global autofocus_region_path
-    autofocus_region_path = f"{BASE}\\autofocus_region.json"
+    autofocus_region_path = str(ACTIVE_PROJECT.state_file("autofocus_region.json"))
     global section_context_path
-    section_context_path = f"{BASE}\\section_context.json"
+    section_context_path = str(ACTIVE_PROJECT.state_file("section_context.json"))
+    global event_journal_path
+    event_journal_path = str(ACTIVE_PROJECT.state_file("events.jsonl"))
 
 
     logger = Logger(file_name="logs.txt", log_dir= log_output_file)
     logger.log(f"Program Started")
+    try:
+        with open(__file__, "rb") as source_stream:
+            source_sha = hashlib.sha256(source_stream.read()).hexdigest()[:16]
+    except OSError:
+        source_sha = "unavailable"
+    logger.log(
+        f"Runtime identity: project={ACTIVE_PROJECT.name} ({ACTIVE_PROJECT.project_id}), "
+        f"project_root={ACTIVE_PROJECT.root}, source={os.path.abspath(__file__)}, "
+        f"source_sha256_prefix={source_sha}."
+    )
+    invalid_overviews = sorted(ACTIVE_PROJECT.overview.glob("overview_0.*"))
+    if invalid_overviews:
+        logger.log(
+            "Found legacy section-zero overview artifact(s), which are ignored and will "
+            f"never be updated: {[str(path) for path in invalid_overviews]}. "
+            "Rollback from section 1 moves them to recoverable project trash.",
+            level="WARN",
+        )
     logger.log(f"Processing iteration {iteration} with image ID {image_id}")
     logger.log(f"System input: {sys.argv}")
     logger.log(f"Parsed previous_state='{previous_state}', state_status='{state_status}'")
@@ -3696,7 +4320,7 @@ def main():
         write_last_stage_position_m(current_stage_x_m, current_stage_y_m)
 
     
-    params_path = os.path.join(BASE, "params.json")
+    params_path = str(ACTIVE_PROJECT.params)
     params = load_params_from_ui_format(params_path)
     global UI_PARAMS
     UI_PARAMS = params
@@ -3735,6 +4359,21 @@ def main():
     STEP_SIZE_STIG    = float(params.get("as_step", 1e-6))         # meters
     MAX_LOOKBACK_SECTIONS = int(params.get("max_lookback_sections", 3))
     MAX_SKIP_SECTIONS = int(params.get("max_skip_sections", 3))
+    af_policy = str(params.get("autofocus_policy", "external_overview_only"))
+    logger.log(
+        f"Autofocus policy={af_policy}: one explicit external overview AF per matched section "
+        f"(MaxAttempts={MAX_ATTEMPTS}); embedded per-tile AFAS="
+        f"{'enabled' if af_policy == 'legacy_tile_local' else 'disabled'}; "
+        f"AutoStig cadence={STIG_EVERY_N} completed sections.",
+        level="INFO",
+    )
+    logger.log(
+        f"Mosaic settings: columns={int(params.get('mosaic_split_x', DEFAULT_MOSAIC_SPLIT_X)) + 1}, "
+        f"rows={int(params.get('mosaic_split_y', DEFAULT_MOSAIC_SPLIT_Y)) + 1}, "
+        f"horizontal overlap={float(params.get('mosaic_overlap_x_percent', 10.0)):.2f}% of tile width, "
+        f"vertical overlap={float(params.get('mosaic_overlap_y_percent', 10.0)):.2f}% of tile height.",
+        level="INFO",
+    )
 
     # If we previously issued Fail + beam off, the next callback returns a terminal success notice.
     if read_shutdown_pending():
@@ -3760,7 +4399,9 @@ def main():
             iteration=iteration,
             logger=logger,
             output_folder=output_folder,
-            aq_output_folder=AQoutput_folder
+            aq_output_folder=AQoutput_folder,
+            current_stage_x_m=current_stage_x_m,
+            current_stage_y_m=current_stage_y_m,
         )
         if tile_response is not None:
             print(json.dumps(tile_response, indent=4))
@@ -3789,7 +4430,7 @@ def main():
     else:
         for folder in (
             overview_folder, AQoutput_folder, output_folder, bboxes_folder,
-            matches_folder, straightened_folder
+            matches_folder, qa_folder, str(ACTIVE_PROJECT.stitched),
         ):
             os.makedirs(folder, exist_ok=True)
 
@@ -3798,6 +4439,7 @@ def main():
             imagei = fetch_image_array_from_dms(image_id, logger)
             if imagei is None:
                 logger.log("Image fetch failed for provided image ID.", level="ERROR")
+                print(json.dumps(build_fail_beam_off_response(), indent=4))
                 return
 
         logger.log(
@@ -3808,6 +4450,46 @@ def main():
             return
 
         context = read_section_context()
+
+        # Rhodium starts a fresh Python process for every callback. Keep the
+        # parameters used to prepare this section stable even if the monitor's
+        # params.json is edited before AF/AS returns.
+        if previous_state in ("AutoFocus", "AutoStig") and isinstance(context, dict):
+            snapshot = context.get("acquisition_settings")
+            if isinstance(snapshot, dict):
+                FOVO = float(snapshot.get("overview_fov_um", FOVO))
+                FOVR = float(snapshot.get("roi_fov_um", FOVR))
+                PIXELCR = int(snapshot.get("roi_pixel_count", PIXELCR))
+                DWELLR = float(snapshot.get("roi_dwell_us", DWELLR))
+                STIG_EVERY_N = int(snapshot.get("stig_every_n", STIG_EVERY_N))
+                MAX_ATTEMPTS_STIG = int(
+                    snapshot.get("as_max_attempts", MAX_ATTEMPTS_STIG)
+                )
+                RANGE_STIG = float(snapshot.get("as_convergence", RANGE_STIG))
+                STEP_SIZE_STIG = float(snapshot.get("as_step", STEP_SIZE_STIG))
+                for setting_name in (
+                    "mosaic_split_x",
+                    "mosaic_split_y",
+                    "mosaic_overlap_x_percent",
+                    "mosaic_overlap_y_percent",
+                    "stage_position_tolerance_um",
+                    "autofocus_policy",
+                    "enable_stitching",
+                    "stitch_in_background",
+                    "stitch_blend",
+                    "stitch_preview_max_dimension",
+                ):
+                    if setting_name in snapshot:
+                        UI_PARAMS[setting_name] = snapshot[setting_name]
+                logger.log(
+                    "Restored prepared-section acquisition snapshot: "
+                    f"overview_fov={FOVO:g} um, roi_fov={FOVR:g} um, "
+                    f"roi_pixels={PIXELCR}, roi_dwell={DWELLR:g} us, "
+                    f"grid={int(UI_PARAMS.get('mosaic_split_x', 0)) + 1}x"
+                    f"{int(UI_PARAMS.get('mosaic_split_y', 0)) + 1}, "
+                    f"AF policy={UI_PARAMS.get('autofocus_policy')}",
+                    level="INFO",
+                )
 
         # The overview must be matched before AF so the selected, ROI-relative
         # autofocus box can be mapped onto this section.
@@ -3821,7 +4503,7 @@ def main():
             )
             if not matched_ok:
                 clear_section_context()
-                print(json.dumps(handle_matching_failure_response(logger), indent=4))
+                print(json.dumps(handle_matching_failure_response(logger, section_number), indent=4))
                 return
             write_skip_counter(0)
             print(json.dumps(generate_run_af_json(jsons_geo, logger=logger), indent=4))
@@ -3840,7 +4522,7 @@ def main():
 
             if previous_state == "AutoFocus" and should_run_stig():
                 logger.log("Auto-Stig due: issuing AS JSON.", "INFO")
-                print(json.dumps(generate_run_as_json(), indent=4))
+                print(json.dumps(generate_run_as_json(jsons_geo, logger=logger), indent=4))
                 write_stig_counter(0)
                 return
 
@@ -3860,6 +4542,7 @@ def main():
         if previous_state == "GrabImage" and iteration >= 2:
             if imagei is None:
                 logger.log("The ROI imaging callback did not include an image.", level="ERROR")
+                print(json.dumps(build_fail_beam_off_response(), indent=4))
                 return
             section_number = (
                 int(context["section_number"])
@@ -3874,9 +4557,17 @@ def main():
                 if not cv2.imwrite(aq_path, normalize_image_for_tiff(imagei)):
                     logger.log(f"Could not save acquired ROI at {aq_path}.", level="ERROR")
                     response = build_fail_beam_off_response()
+                    update_section_status(section_number, "failed", logger, error="roi_save_failed")
                 else:
                     logger.log(f"Saved acquired ROI: {aq_path}", level="INFO")
                     clear_section_context()
+                    update_section_status(
+                        section_number,
+                        "complete",
+                        logger,
+                        acquired_path=os.path.abspath(aq_path),
+                        completed_at=datetime.now().isoformat(),
+                    )
             else:
                 logger.log("ROI QA failed; requesting the same geometry again.", level="WARN")
                 npz_files = metadata_files(output_folder)
@@ -3890,10 +4581,83 @@ def main():
             return
 
         logger.log(f"Unexpected callback state={previous_state}, iteration={iteration}.", level="WARN")
+        print(json.dumps(build_fail_beam_off_response(), indent=4))
         return
 
     logger.log("Program ended.")
 
 
+def protocol_response_from_captured_stdout(captured_text):
+    """Extract the controller response while quarantining incidental stdout.
+
+    Rhodium accepts exactly one JSON document. Some vendor helpers have printed
+    status text to stdout in the past, which produced the .NET error
+    "Additional text encountered after finished reading JSON content". The
+    entry point captures everything and emits only the first response-shaped
+    JSON object.
+    """
+    text_value = str(captured_text or "")
+    decoder = json.JSONDecoder()
+    for offset, character in enumerate(text_value):
+        if character != "{":
+            continue
+        try:
+            value, length = decoder.raw_decode(text_value[offset:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict) and isinstance(value.get("Status"), dict):
+            remaining = text_value[:offset] + text_value[offset + length:]
+            return value, remaining.strip()
+    return None, text_value.strip()
+
+
+def write_emergency_protocol_log(message, captured_text=""):
+    try:
+        emergency_root = (
+            ACTIVE_PROJECT.logs if ACTIVE_PROJECT is not None
+            else os.path.join(os.path.dirname(os.path.abspath(__file__)), "datamanagement", "logs")
+        )
+        os.makedirs(emergency_root, exist_ok=True)
+        with open(
+            os.path.join(str(emergency_root), "controller_fatal.log"),
+            "a",
+            encoding="utf-8",
+        ) as stream:
+            stream.write(f"\n[{datetime.now().isoformat()}] {message}\n")
+            if captured_text:
+                stream.write("Captured non-protocol stdout:\n")
+                stream.write(str(captured_text))
+                stream.write("\n")
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
-    main()
+    captured_stdout = io.StringIO()
+    protocol_response = None
+    protocol_noise = ""
+    try:
+        with redirect_stdout(captured_stdout):
+            main()
+        protocol_response, protocol_noise = protocol_response_from_captured_stdout(
+            captured_stdout.getvalue()
+        )
+        if protocol_response is None:
+            protocol_response = build_fail_beam_off_response()
+            write_emergency_protocol_log(
+                "Controller returned without a valid Rhodium JSON response.",
+                protocol_noise,
+            )
+        elif protocol_noise:
+            write_emergency_protocol_log(
+                "Suppressed incidental stdout to preserve the Rhodium JSON protocol.",
+                protocol_noise,
+            )
+    except Exception as exc:
+        protocol_response = build_fail_beam_off_response()
+        write_emergency_protocol_log(
+            f"Controller exception: {exc}\n{traceback.format_exc()}",
+            captured_stdout.getvalue(),
+        )
+    sys.__stdout__.write(json.dumps(protocol_response, indent=4) + "\n")
+    sys.__stdout__.flush()

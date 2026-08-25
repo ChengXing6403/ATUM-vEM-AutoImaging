@@ -1,5 +1,6 @@
-# NBIF-precision-imaging
-Collaboration files for the development of precision imaging automation for NBIF.  This repo
+# NBIF precision imaging
+
+Collaboration files for the development of precision imaging automation for NBIF. This repo
 contains:
 
 1. Copies of the Rhodium DMS gRPC proto files
@@ -12,6 +13,137 @@ contains:
 - python - all python development files
 - python/protos_py - auto-generated python wrappers for the gRPC proto files.  Generate this with `build_protos_2_py.bat`.
 
-## Setting up gRPC-Python
-1. Use `python -m pip install -r requirements.txt` to ensure you have the required modules installed.
-2. Generate gRPC python wrapper code by running `build_protos_2_py.bat`
+## Setup
+
+1. Run `python -m pip install -r python/requirements.txt`.
+2. Generate the gRPC Python wrappers with `build_protos_2_py.bat` when the proto files change.
+3. Start the monitor with `python python/monitor_ui.py`.
+
+The controller and monitor use the same project registry. Set `NBIF_DATA_ROOT` before launching
+either program to choose a data location. Without it, the established microscope data folder at
+`C:\code\GitHub\NBIF\NBIF-precision-imaging\python\datamanagement` is used when it exists;
+otherwise data is stored beside the Python scripts.
+
+## Projects and section recovery
+
+The monitor's Project panel can create and switch between named projects. Every project has its
+own parameters, counters, autofocus profile, section state, logs, images, tiles, stitch jobs, and
+stitched outputs. The controller reads the active project at the start of every Rhodium callback.
+Switching is blocked while the current project has a prepared section or active tile run.
+
+`Rollback From Section...` is inclusive. For example, rolling back from section 100 moves section
+100 and all later overview, metadata, ROI, tile, QA, and stitch artifacts into a timestamped
+project `trash` folder. It also resets transient callback state so the next section is 100. Files
+are moved rather than permanently deleted, and `rollback_report.json` records every moved file.
+Rolling back from section 1 also quarantines any legacy `overview_0` artifact and resets the saved
+autofocus profile.
+
+Key project paths are:
+
+- `overview_images/overview_N.tif`: overview input for section N.
+- `templates_and_metadata/`: matching crops and transforms.
+- `Aquired_ROI/section_NNNNN/`: raw individual tiles and `tile_manifest.json`.
+- `Aquired_ROI/acquired_N.tif`: geometry-aware QA preview of all tiles.
+- `qa/af_region_NNNNN.tif`: accepted autofocus/ROI overlay.
+- `stitched/section_NNNNN.tif`: full-resolution position-aware stitch.
+- `state/sections/`: authoritative section progress for non-legacy projects.
+- `logs/logs.txt` and `state/events.jsonl`: detailed run and tile-transition logs.
+
+## ROI and external autofocus selection
+
+The first overview opens one combined rectangle editor. The imaging ROI is green and the external
+autofocus area is yellow. Autofocus must be completely inside the overview and outside the imaging
+ROI plus the configured safety margin.
+
+- `B`: draw or replace the imaging rectangle.
+- `A`: enter autofocus-rectangle mode.
+- `M`: move a rectangle.
+- `R`: rotate a rectangle.
+- `X`: stretch a rectangle along its rotated axes.
+- `D`: delete the rectangle under the pointer.
+- `W`: clear editable selections.
+- `Q`, Enter: validate and accept. Esc cancels the section.
+
+With the default `external_overview_only` policy, one explicit autofocus operation runs after each
+matched overview. The accepted box is shown again for confirmation on every section by default,
+mapped using the matched ROI's translation and rotation, saved as a QA overlay, and logged in
+normalized coordinates, micrometres, rotation, and pixel corners. Auto-Stig runs at the configured
+completed-section cadence using the same external area. Per-tile embedded AFAS is disabled under
+this policy; `legacy_tile_local` is available only as an explicit compatibility option.
+
+The external autofocus command uses an offset beam geometry and does not reposition the stage.
+Tile stage targets remain relative to the overview-centre stage position, and the controller logs
+target versus reported stage position for every tile. At section completion the stage remains at
+the last tile centre; there is no hidden return move.
+
+## Mosaic acquisition
+
+`Mosaic X split` and `Mosaic Y split` are split counts: columns are `X split + 1`, rows are
+`Y split + 1`, and total tiles per ROI are their product. The state machine has no four-tile
+limit. Horizontal and vertical overlap are independently selected in the monitor and expressed as
+percentages of tile width and tile height respectively (10% defaults).
+
+All tile commands use one common ROI angle. Returned DMS rasters are saved unchanged, including
+the black filler around rotated rectangular scans; the old acquired-image straightening outputs
+and monitor option have been removed. A journal records the expected move/image callback, run UUID,
+tile index, image ID, target and actual stage positions, checksum, and saved path. A tile advances
+only after its unique image is safely written. On restart, already journaled files are skipped and
+the first incomplete tile is selected; unexpected or duplicate callbacks pause the section for
+review/rollback instead of silently changing tile order. Section acquisition settings are also
+snapshotted, so changing monitor parameters between Rhodium callbacks cannot change later tiles in
+the active section.
+
+## Position-aware stitching
+
+`python/stitch_tiles.py` places tiles from `tile_manifest.json` stage coordinates. It does not run
+feature matching or search for overlap. A geometry-derived validity mask excludes rotated black
+filler, and overlap can use feathered or average blending. TIFF dtype is preserved, including
+16-bit data, and full outputs use BigTIFF/memory-mapped processing. Tiles are inspected from their
+headers and streamed one at a time instead of all being retained in memory. The QA preview is produced
+synchronously after the last tile; the full-resolution stitch can run in a separate background
+Python process.
+
+Examples:
+
+```powershell
+# Stitch a section in a project.
+python python\stitch_tiles.py --project "C:\path\to\project" --section 100 --overwrite
+
+# Stitch a tile directory directly during testing.
+python python\stitch_tiles.py --tile-dir "C:\path\to\Aquired_ROI\section_00100" --overwrite
+
+# Inspect placement and memory estimates without writing an image.
+python python\stitch_tiles.py --manifest "C:\path\to\tile_manifest.json" --dry-run
+```
+
+The monitor also has `Stitch Selected Section`. Stitch reports are saved beside the TIFF as
+`.tif.json`, while automatic job records move from `stitch_jobs/pending` to `completed` or `failed`.
+
+## Matching modes
+
+The monitor exposes three matching modes:
+
+- `roi_template`: match the previous cropped ROI against the new overview.
+- `full_overview`: match consecutive complete overview images, then transform the previous rotated
+  ROI through the overview affine. This is the slower, more stable option when larger biological
+  structures are more reliable than the ROI crop.
+- `template_then_overview`: try ROI-template matching first and fall back to full-overview matching.
+
+Full-overview matching supports downscaling and deterministic descriptor caps. FLANN is tried first;
+the brute-force fallback has its own lower cap and is always kept below OpenCV's matcher index limit.
+Match choice, feature counts, backend, inlier count/ratio, affine, rotation, and lookback source are
+written to the project log.
+
+## Verification
+
+Run the focused non-hardware suite with:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+It covers rotated external-AF mapping, outside-ROI validation, independent overlap geometry,
+default removal of tile AFAS, recoverable rollback (including nested tile folders and
+`overview_0`), project switching guards, tile callback correlation, exact Rhodium JSON-output
+isolation, full-overview ROI affine propagation, and 16-bit position-aware stitching of equally
+rotated tiles.

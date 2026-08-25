@@ -34,6 +34,7 @@ ui_message = ""
 
 COLLECT_AUTOFOCUS = False
 LOCK_IMAGING_ROI = False
+AUTOFOCUS_MARGIN_PX = 0.0
 
 DRAW_COLOUR = (0, 255, 0)
 AF_COLOUR = (0, 255, 255)
@@ -92,25 +93,48 @@ def Normalize_Scale(json_output, rois, scaling_factors):
 
 
 def autofocus_profile_from_rois(imaging_roi, autofocus_roi):
-    """Return AF geometry as fractions in the imaging ROI's rotated local frame."""
+    """Save an external AF box using overview-normalized dimensions.
+
+    The centre offset is expressed in the imaging ROI's rotated frame so the
+    matched ROI can carry the external point between sections.  Unlike the old
+    version, neither offset nor size is divided by the ROI dimensions.
+    """
     if imaging_roi is None or autofocus_roi is None:
         return None
     main_w, main_h = rectangle_size(imaging_roi)
     af_w, af_h = rectangle_size(autofocus_roi)
-    if min(main_w, main_h, af_w, af_h) <= 0:
+    if min(main_w, main_h, af_w, af_h) <= 0 or SCREEN_W <= 0 or SCREEN_H <= 0:
         return None
 
-    local_x, local_y_screen = screen_point_to_local(
-        imaging_roi, autofocus_roi["center"][0], autofocus_roi["center"][1]
-    )
+    # Rotate after converting each display axis to overview fractions. Doing
+    # this in raw pixels would skew the saved offset on a non-square overview.
+    delta_x = (
+        float(autofocus_roi["center"][0]) - float(imaging_roi["center"][0])
+    ) / SCREEN_W
+    delta_y = -(
+        float(autofocus_roi["center"][1]) - float(imaging_roi["center"][1])
+    ) / SCREEN_H
+    theta = np.deg2rad(float(imaging_roi.get("rotation_angle", 0.0)))
+    c, s = np.cos(theta), np.sin(theta)
+    local_x = delta_x * c + delta_y * s
+    local_y = -delta_x * s + delta_y * c
     return {
-        "version": 1,
+        "version": 2,
         "roi_index": 0,
-        "coordinate_system": "roi_local_fraction_y_up",
-        "offset_x_fraction": float(local_x / main_w),
-        "offset_y_fraction": float(-local_y_screen / main_h),
-        "width_fraction": float(af_w / main_w),
-        "height_fraction": float(af_h / main_h),
+        "coordinate_system": "roi_anchor_overview_fraction_y_up",
+        "offset_x_overview_fraction": float(local_x),
+        "offset_y_overview_fraction": float(local_y),
+        "width_overview_fraction": float(af_w / SCREEN_W),
+        "height_overview_fraction": float(af_h / SCREEN_H),
+        "relative_rotation_deg": float(
+            (float(autofocus_roi.get("rotation_angle", 0.0))
+             - float(imaging_roi.get("rotation_angle", 0.0))) % 360.0
+        ),
+        "reference_center_overview_fraction": [
+            float(autofocus_roi["center"][0] / SCREEN_W - 0.5),
+            float(0.5 - autofocus_roi["center"][1] / SCREEN_H),
+        ],
+        "reference_overview_size_px": [int(SCREEN_W), int(SCREEN_H)],
         "reference_roi_size_px": [int(round(main_w)), int(round(main_h))],
     }
 
@@ -126,10 +150,11 @@ def displayAcquisition_ROI(
     collect_autofocus=False,
     initial_rois=None,
     lock_imaging_roi=False,
+    autofocus_margin_um=0.0,
 ):
     """Display the combined rectangle selector and return its chosen regions."""
     global img_center, OVERVIEW_FOV_UM, SCREEN_W, SCREEN_H
-    global COLLECT_AUTOFOCUS, LOCK_IMAGING_ROI, mode, ui_message
+    global COLLECT_AUTOFOCUS, LOCK_IMAGING_ROI, AUTOFOCUS_MARGIN_PX, mode, ui_message
     global selected_shape, drawing, draw_preview, transform_state
 
     OVERVIEW_FOV_UM = overview_fov_um
@@ -172,6 +197,11 @@ def displayAcquisition_ROI(
     resized = resize_image_to_screen(img_cv)
     SCREEN_H, SCREEN_W = resized.shape[:2]
     scaling_factors = (1.0 / SCREEN_W, 1.0 / SCREEN_H)
+    AUTOFOCUS_MARGIN_PX = (
+        max(0.0, float(autofocus_margin_um)) / max(1e-12, float(OVERVIEW_FOV_UM))
+        * min(SCREEN_W, SCREEN_H)
+        if OVERVIEW_FOV_UM is not None else 0.0
+    )
 
     if COLLECT_AUTOFOCUS and get_role_roi("imaging") is not None:
         mode = "autofocus"
@@ -221,6 +251,14 @@ def displayAcquisition_ROI(
             if COLLECT_AUTOFOCUS and get_role_roi("autofocus") is None:
                 ui_message = "Cannot confirm: draw an autofocus region with A."
                 continue
+            if COLLECT_AUTOFOCUS:
+                valid, reason = autofocus_region_valid(get_role_roi("autofocus"))
+                if not valid:
+                    ui_message = f"Cannot confirm: {reason}"
+                    continue
+            break
+        elif key == 27:
+            selected_rois.clear()
             break
 
     try:
@@ -314,23 +352,34 @@ def local_point_to_screen(roi, local_x, local_y):
     return float(roi["center"][0]) + dx, float(roi["center"][1]) + dy
 
 
-def constrain_autofocus_to_imaging(autofocus_roi):
-    """Keep AF size and centre inside the imaging rectangle's rotated axes."""
+def autofocus_region_valid(autofocus_roi):
+    """Require AF to be inside the overview and outside the protected ROI."""
     imaging_roi = get_role_roi("imaging")
-    if imaging_roi is None or autofocus_roi is None:
-        return
+    if autofocus_roi is None:
+        return False, "draw an autofocus rectangle"
+    points = np.asarray(_rect_rotated_screen_pts(autofocus_roi), dtype=np.float32)
+    if not np.isfinite(points).all():
+        return False, "autofocus coordinates are invalid"
+    if (
+        np.min(points[:, 0]) < 0 or np.max(points[:, 0]) >= SCREEN_W
+        or np.min(points[:, 1]) < 0 or np.max(points[:, 1]) >= SCREEN_H
+    ):
+        return False, "autofocus must remain completely inside the overview"
+    if imaging_roi is None:
+        return False, "draw the imaging ROI first"
     main_w, main_h = rectangle_size(imaging_roi)
-    af_w, af_h = rectangle_size(autofocus_roi)
-    af_w = min(main_w, af_w)
-    af_h = min(main_h, af_h)
-    local_x, local_y = screen_point_to_local(
-        imaging_roi, autofocus_roi["center"][0], autofocus_roi["center"][1]
+    protected = make_rectangle(
+        imaging_roi["center"],
+        main_w + 2.0 * AUTOFOCUS_MARGIN_PX,
+        main_h + 2.0 * AUTOFOCUS_MARGIN_PX,
+        imaging_roi.get("rotation_angle", 0.0),
+        role="imaging",
     )
-    local_x = float(np.clip(local_x, -0.5 * (main_w - af_w), 0.5 * (main_w - af_w)))
-    local_y = float(np.clip(local_y, -0.5 * (main_h - af_h), 0.5 * (main_h - af_h)))
-    autofocus_roi["center"] = local_point_to_screen(imaging_roi, local_x, local_y)
-    autofocus_roi["rotation_angle"] = float(imaging_roi["rotation_angle"])
-    update_rectangle_size(autofocus_roi, af_w, af_h)
+    protected_points = np.asarray(_rect_rotated_screen_pts(protected), dtype=np.float32)
+    intersection_area, _ = cv2.intersectConvexConvex(points, protected_points)
+    if float(intersection_area) > 0.01:
+        return False, "autofocus must not overlap the imaging ROI or its safety margin"
+    return True, "valid external autofocus region"
 
 
 def _rect_rotated_screen_pts(roi):
@@ -362,7 +411,7 @@ def set_mode(new_mode):
         "rectangle": "Draw/replace imaging ROI.",
         "autofocus": "Draw/replace autofocus region.",
         "move": "Drag a rectangle to move it.",
-        "rotate": "Drag the imaging ROI to rotate it; AF follows.",
+        "rotate": "Drag either rectangle to rotate it independently.",
         "resize": "Drag inside a rectangle to stretch it in its rotated axes.",
         "delete": "Click a rectangle to delete it.",
     }.get(new_mode, "")
@@ -409,22 +458,12 @@ def handle_rectangle_draw(event, x, y):
                 ((x1 + x) / 2.0, (y1 + y) / 2.0), raw_width, raw_height, 0.0, role
             )
         else:
-            start_local = screen_point_to_local(main_roi, *rectangle_start)
-            end_local = screen_point_to_local(main_roi, x, y)
-            local_center = (
-                (start_local[0] + end_local[0]) / 2.0,
-                (start_local[1] + end_local[1]) / 2.0,
-            )
-            raw_width = abs(end_local[0] - start_local[0])
-            raw_height = abs(end_local[1] - start_local[1])
+            x1, y1 = rectangle_start
+            raw_width = abs(x - x1)
+            raw_height = abs(y - y1)
             preview = make_rectangle(
-                local_point_to_screen(main_roi, *local_center),
-                raw_width,
-                raw_height,
-                main_roi["rotation_angle"],
-                role,
+                ((x1 + x) / 2.0, (y1 + y) / 2.0), raw_width, raw_height, 0.0, role
             )
-            constrain_autofocus_to_imaging(preview)
         draw_preview = preview
         if event == cv2.EVENT_LBUTTONUP:
             drawing = False
@@ -443,24 +482,6 @@ def handle_rectangle_draw(event, x, y):
             )
 
 
-def _dependent_af_snapshot(main_roi):
-    af_roi = get_role_roi("autofocus")
-    if af_roi is None:
-        return None
-    main_w, main_h = rectangle_size(main_roi)
-    af_w, af_h = rectangle_size(af_roi)
-    return {
-        "roi": af_roi,
-        "local": screen_point_to_local(main_roi, *af_roi["center"]),
-        "center": tuple(af_roi["center"]),
-        "rotation": float(af_roi["rotation_angle"]),
-        "main_width": main_w,
-        "main_height": main_h,
-        "width_fraction": af_w / main_w,
-        "height_fraction": af_h / main_h,
-    }
-
-
 def handle_move(event, x, y):
     global selected_shape, transform_state
     if event == cv2.EVENT_LBUTTONDOWN:
@@ -472,21 +493,12 @@ def handle_move(event, x, y):
         transform_state = {
             "mouse": (float(x), float(y)),
             "center": tuple(roi["center"]),
-            "dependent_af": _dependent_af_snapshot(roi) if roi.get("role") == "imaging" else None,
         }
     elif event == cv2.EVENT_MOUSEMOVE and selected_shape and transform_state:
         roi = selected_shape[1]
         dx = float(x) - transform_state["mouse"][0]
         dy = float(y) - transform_state["mouse"][1]
         roi["center"] = (transform_state["center"][0] + dx, transform_state["center"][1] + dy)
-        if roi.get("role") == "autofocus":
-            constrain_autofocus_to_imaging(roi)
-        dependent = transform_state.get("dependent_af")
-        if dependent:
-            dependent["roi"]["center"] = (
-                dependent["center"][0] + dx,
-                dependent["center"][1] + dy,
-            )
     elif event == cv2.EVENT_LBUTTONUP:
         selected_shape = None
         transform_state = None
@@ -498,25 +510,17 @@ def handle_rotation(event, x, y):
         shape = select_shape(x, y)
         if not shape_is_editable(shape):
             return
-        if shape[1].get("role") == "autofocus":
-            ui_message = "Autofocus rotation follows the imaging ROI. Rotate the green ROI."
-            return
         selected_shape = shape
         roi = shape[1]
         transform_state = {
             "pointer_angle": np.degrees(np.arctan2(-(y - roi["center"][1]), x - roi["center"][0])),
             "rotation": float(roi["rotation_angle"]),
-            "dependent_af": _dependent_af_snapshot(roi),
         }
     elif event == cv2.EVENT_MOUSEMOVE and selected_shape and transform_state:
         roi = selected_shape[1]
         current = np.degrees(np.arctan2(-(y - roi["center"][1]), x - roi["center"][0]))
         delta = current - transform_state["pointer_angle"]
         roi["rotation_angle"] = (transform_state["rotation"] + delta) % 360.0
-        dependent = transform_state.get("dependent_af")
-        if dependent:
-            dependent["roi"]["center"] = local_point_to_screen(roi, *dependent["local"])
-            dependent["roi"]["rotation_angle"] = (dependent["rotation"] + delta) % 360.0
     elif event == cv2.EVENT_LBUTTONUP:
         selected_shape = None
         transform_state = None
@@ -530,27 +534,11 @@ def handle_resize(event, x, y):
             return
         selected_shape = shape
         roi = shape[1]
-        transform_state = {
-            "dependent_af": _dependent_af_snapshot(roi) if roi.get("role") == "imaging" else None,
-        }
+        transform_state = {}
     elif event == cv2.EVENT_MOUSEMOVE and selected_shape:
         roi = selected_shape[1]
         local_x, local_y = screen_point_to_local(roi, x, y)
         update_rectangle_size(roi, 2.0 * abs(local_x), 2.0 * abs(local_y))
-        if roi.get("role") == "autofocus":
-            constrain_autofocus_to_imaging(roi)
-        dependent = transform_state.get("dependent_af") if transform_state else None
-        if dependent:
-            main_w, main_h = rectangle_size(roi)
-            fx = dependent["local"][0] / max(1e-9, dependent["main_width"])
-            fy = dependent["local"][1] / max(1e-9, dependent["main_height"])
-            dependent["roi"]["center"] = local_point_to_screen(roi, fx * main_w, fy * main_h)
-            update_rectangle_size(
-                dependent["roi"],
-                dependent["width_fraction"] * main_w,
-                dependent["height_fraction"] * main_h,
-            )
-            dependent["roi"]["rotation_angle"] = roi["rotation_angle"]
     elif event == cv2.EVENT_LBUTTONUP:
         selected_shape = None
         transform_state = None
@@ -631,6 +619,8 @@ def _draw_size_label(img, top_left, bottom_right, size_px):
 def draw_one_rectangle(img, roi, selected=False):
     role = roi.get("role", "imaging")
     color = SELECT_COLOUR if selected else (AF_COLOUR if role == "autofocus" else DRAW_COLOUR)
+    if role == "autofocus" and not selected and not autofocus_region_valid(roi)[0]:
+        color = (0, 80, 255)
     points = _rect_rotated_screen_pts(roi)
     cv2.polylines(
         img, [np.asarray(points, dtype=np.int32).reshape((-1, 1, 2))],
@@ -675,9 +665,9 @@ def draw_sidebar(canvas):
     x0 = width - SIDEBAR_W + 12
     lines = [
         "Rectangle selector", "", "B - Draw imaging ROI", "A - Draw autofocus ROI",
-        "M - Move", "R - Rotate imaging ROI", "X - Stretch / resize",
-        "D - Delete by click", "W - Clear", "Q / Enter - Confirm", "",
-        "Green: imaging ROI", "Yellow: autofocus ROI", "Red: active edit", "",
+        "M - Move", "R - Rotate", "X - Stretch / resize",
+        "D - Delete by click", "W - Clear", "Q / Enter - Confirm", "Esc - Cancel", "",
+        "Green: imaging ROI", "Yellow: valid external AF", "Orange: invalid AF", "Red: active edit", "",
         f"Mode: {mode}",
     ]
     for index, text in enumerate(lines):
