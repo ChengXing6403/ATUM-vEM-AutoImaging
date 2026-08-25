@@ -54,8 +54,9 @@ Key project paths are:
 ## ROI and external autofocus selection
 
 The first overview opens one combined rectangle editor. The imaging ROI is green and the external
-autofocus area is yellow. Autofocus must be completely inside the overview and outside the imaging
-ROI plus the configured safety margin.
+autofocus area is yellow. During this initial selection, autofocus must be completely inside the
+overview and outside the imaging ROI plus the configured safety margin. Later matched mappings are
+allowed to extend beyond the new overview without stopping acquisition.
 
 - `B`: draw or replace the imaging rectangle.
 - `A`: enter autofocus-rectangle mode.
@@ -67,11 +68,15 @@ ROI plus the configured safety margin.
 - `Q`, Enter: validate and accept. Esc cancels the section.
 
 With the default `external_overview_only` policy, one explicit autofocus operation runs after each
-matched overview. The accepted box is shown again for confirmation on every section by default,
-mapped using the matched ROI's translation and rotation, saved as a QA overlay, and logged in
-normalized coordinates, micrometres, rotation, and pixel corners. Auto-Stig runs at the configured
-completed-section cadence using the same external area. Per-tile embedded AFAS is disabled under
-this policy; `legacy_tile_local` is available only as an explicit compatibility option.
+matched overview. The combined selection menu opens only when the autofocus area is first created
+(or after `Reset Autofocus Region`). Later sections reuse the saved area, map it using the matched
+ROI's translation and rotation, and save a non-interactive QA overlay. If the mapped AF rectangle
+extends beyond a later overview or overlaps the protected ROI, the complete geometry is still drawn
+on an expanded QA canvas and a warning is logged, but autofocus and acquisition continue. Normalized
+coordinates, micrometres, rotation, pixel corners, bounds state, and overlap area are logged.
+Auto-Stig runs at the configured completed-section cadence using the same external area. Per-tile
+embedded AFAS is disabled under this policy; `legacy_tile_local` is available only as an explicit
+compatibility option.
 
 The external autofocus command uses an offset beam geometry and does not reposition the stage.
 Tile stage targets remain relative to the overview-centre stage position, and the controller logs

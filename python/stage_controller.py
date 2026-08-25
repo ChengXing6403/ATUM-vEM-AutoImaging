@@ -551,7 +551,6 @@ def load_params_from_ui_format(params_path):
         "stage_position_tolerance_um": 2.0,
         "autofocus_policy": "external_overview_only",
         "autofocus_roi_margin_um": 0.0,
-        "autofocus_qa_every_section": True,
         "enable_stitching": True,
         "stitch_in_background": True,
         "stitch_blend": "feather",
@@ -1759,8 +1758,76 @@ def _normalized_rectangle_polygon(image, geometry):
     return cv2.boxPoints((center, size, -float(geometry["rotation_deg"]))).astype(np.float32)
 
 
+def _autofocus_qa_canvas(image, roi_poly, af_poly, warning_lines=None):
+    """Show the complete overview/ROI/AF geometry, even when AF is off-frame."""
+    display = normalize_image_for_tiff(image).copy()
+    if display.dtype != np.uint8:
+        display = cv2.normalize(display, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+    if display.ndim == 2:
+        display = cv2.cvtColor(display, cv2.COLOR_GRAY2BGR)
+    elif display.ndim == 3 and display.shape[2] == 1:
+        display = cv2.cvtColor(display[:, :, 0], cv2.COLOR_GRAY2BGR)
+    elif display.ndim == 3 and display.shape[2] == 4:
+        display = cv2.cvtColor(display, cv2.COLOR_BGRA2BGR)
+
+    height, width = display.shape[:2]
+    overview_corners = np.asarray(
+        [[0.0, 0.0], [float(width), 0.0], [float(width), float(height)], [0.0, float(height)]],
+        dtype=np.float32,
+    )
+    all_points = np.vstack([overview_corners, roi_poly, af_poly])
+    minimum = np.floor(np.min(all_points, axis=0))
+    maximum = np.ceil(np.max(all_points, axis=0))
+    padding = max(20.0, 0.025 * float(max(maximum - minimum)))
+    minimum -= padding
+    maximum += padding
+    extent = np.maximum(1.0, maximum - minimum)
+    scale = min(1.0, 1800.0 / extent[0], 1300.0 / extent[1])
+    canvas_width = max(1, int(np.ceil(extent[0] * scale)))
+    canvas_height = max(1, int(np.ceil(extent[1] * scale)))
+    canvas = np.zeros((canvas_height, canvas_width, 3), dtype=np.uint8)
+
+    resized_width = max(1, int(round(width * scale)))
+    resized_height = max(1, int(round(height * scale)))
+    resized = cv2.resize(
+        display,
+        (resized_width, resized_height),
+        interpolation=cv2.INTER_AREA if scale < 1.0 else cv2.INTER_NEAREST,
+    )
+    origin = np.round(-minimum * scale).astype(int)
+    x0, y0 = int(origin[0]), int(origin[1])
+    x1 = min(canvas_width, x0 + resized_width)
+    y1 = min(canvas_height, y0 + resized_height)
+    if x1 > x0 and y1 > y0:
+        canvas[y0:y1, x0:x1] = resized[: y1 - y0, : x1 - x0]
+
+    def transform(poly):
+        return np.round((np.asarray(poly, dtype=np.float32) - minimum) * scale).astype(np.int32)
+
+    overview_draw = transform(overview_corners)
+    roi_draw = transform(roi_poly)
+    af_draw = transform(af_poly)
+    cv2.polylines(canvas, [overview_draw], True, (255, 255, 255), 2)
+    cv2.polylines(canvas, [roi_draw], True, (0, 255, 0), 3)
+    cv2.polylines(canvas, [af_draw], True, (0, 255, 255), 3)
+    text_lines = ["Overview (white), external AF (yellow), imaging ROI (green)"]
+    text_lines.extend(warning_lines or [])
+    for index, line in enumerate(text_lines):
+        cv2.putText(
+            canvas,
+            str(line),
+            (20, 35 + index * 30),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            (0, 0, 255) if index else (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
+    return canvas
+
+
 def validate_and_save_autofocus_qa(image, jsons_geo, section_number, logger):
-    """Validate mapped external AF, save its QA overlay, and log exact geometry."""
+    """Save mapped AF QA; placement warnings never stop acquisition."""
     mapped = autofocus_rectangle_normalized(jsons_geo)
     roi = first_rectangle(jsons_geo)
     if mapped is None or roi is None:
@@ -1784,42 +1851,30 @@ def validate_and_save_autofocus_qa(image, jsons_geo, section_number, logger):
     }
     protected_roi_poly = _normalized_rectangle_polygon(image, protected_roi_geometry)
     height, width = image.shape[:2]
-    if (
+    warning_lines = []
+    outside_overview = (
         np.min(af_poly[:, 0]) < 0 or np.max(af_poly[:, 0]) >= width
         or np.min(af_poly[:, 1]) < 0 or np.max(af_poly[:, 1]) >= height
-    ):
+    )
+    if outside_overview:
+        warning_lines.append("WARNING: mapped AF extends outside this overview")
         logger.log(
-            f"AF QA failed for section {section_number}: mapped AF polygon leaves the overview: "
-            f"{af_poly.tolist()}",
-            level="ERROR",
+            f"AF QA advisory for section {section_number}: mapped AF polygon leaves the "
+            f"overview, but autofocus and acquisition will continue with the saved geometry. "
+            f"overview_size_px=({width}, {height}), polygon_px={af_poly.tolist()}.",
+            level="WARN",
         )
-        return False
     overlap_area, _ = cv2.intersectConvexConvex(af_poly, protected_roi_poly)
     if float(overlap_area) > 0.01:
+        warning_lines.append("WARNING: mapped AF overlaps protected imaging ROI")
         logger.log(
-            f"AF QA failed for section {section_number}: AF overlaps the imaging ROI "
-            f"plus its {margin_um:.3f} um safety margin by {float(overlap_area):.2f} px^2.",
-            level="ERROR",
+            f"AF QA advisory for section {section_number}: AF overlaps the imaging ROI "
+            f"plus its {margin_um:.3f} um safety margin by {float(overlap_area):.2f} px^2; "
+            "autofocus and acquisition will continue with the saved geometry.",
+            level="WARN",
         )
-        return False
 
-    display = normalize_image_for_tiff(image).copy()
-    if display.dtype != np.uint8:
-        display = cv2.normalize(display, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-    if display.ndim == 2:
-        display = cv2.cvtColor(display, cv2.COLOR_GRAY2BGR)
-    cv2.polylines(display, [np.round(roi_poly).astype(np.int32)], True, (0, 255, 0), 3)
-    cv2.polylines(display, [np.round(af_poly).astype(np.int32)], True, (0, 255, 255), 3)
-    cv2.putText(
-        display,
-        f"Section {int(section_number)}: external AF (yellow), ROI (green)",
-        (20, 40),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.8,
-        (255, 255, 255),
-        2,
-        cv2.LINE_AA,
-    )
+    display = _autofocus_qa_canvas(image, roi_poly, af_poly, warning_lines)
     os.makedirs(qa_folder, exist_ok=True)
     qa_path = os.path.join(qa_folder, f"af_region_{int(section_number):05d}.tif")
     if not cv2.imwrite(qa_path, display):
@@ -1827,7 +1882,9 @@ def validate_and_save_autofocus_qa(image, jsons_geo, section_number, logger):
         return False
     real = autofocus_rectangle_real(jsons_geo)
     logger.log(
-        f"AF QA accepted section {int(section_number)}: path={qa_path}; "
+        f"AF QA recorded section {int(section_number)} without a selection popup: "
+        f"path={qa_path}; outside_overview={outside_overview}; "
+        f"overlap_area_px={float(overlap_area):.3f}; "
         f"normalized center=({mapped['offset_x']:.6f}, {mapped['offset_y']:.6f}), "
         f"normalized size=({mapped['width']:.6f}, {mapped['height']:.6f}), "
         f"physical offset=({real['offset_x_um']:.3f}, {real['offset_y_um']:.3f}) um, "
@@ -3319,7 +3376,6 @@ def prepare_overview_section(image, section_number, overview_folder, output_fold
         return [], False
     image = normalize_image_for_tiff(image)
     overview_path = os.path.abspath(os.path.join(overview_folder, f"overview_{section_number}.tif"))
-    profile_before_match = read_autofocus_region()
     logger.log(
         f"Writing overview: project={getattr(ACTIVE_PROJECT, 'project_id', 'unscoped')}, "
         f"section={section_number}, source={os.path.abspath(__file__)}, path={overview_path}.",
@@ -3351,19 +3407,12 @@ def prepare_overview_section(image, section_number, overview_folder, output_fold
         )
         if not prompt_and_save_autofocus_on_overview(image, jsons_geo, logger):
             return [], False
-    elif (
-        not USE_CENTERED_OVERVIEW_AUTOFOCUS
-        and profile_before_match is not None
-        and bool(UI_PARAMS.get("autofocus_qa_every_section", True))
-    ):
+    elif not USE_CENTERED_OVERVIEW_AUTOFOCUS:
         logger.log(
-            f"Section {section_number}: requiring AF QA confirmation immediately before autofocus.",
+            f"Section {section_number}: reusing the saved external autofocus region; "
+            "no selection popup will be opened. A mapped QA overlay will be saved.",
             level="INFO",
         )
-        if not prompt_and_save_autofocus_on_overview(
-            image, jsons_geo, logger, existing_profile=current_profile
-        ):
-            return [], False
 
     if not USE_CENTERED_OVERVIEW_AUTOFOCUS:
         if not validate_and_save_autofocus_qa(image, jsons_geo, section_number, logger):

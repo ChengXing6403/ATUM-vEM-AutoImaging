@@ -84,6 +84,57 @@ class ExternalAutofocusTests(unittest.TestCase):
         self.assertAlmostEqual(mapped["offset_x"], 0.0, places=6)
         self.assertAlmostEqual(mapped["offset_y"], 0.25, places=6)
 
+    def test_mapped_af_outside_later_overview_is_warning_not_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_path = Path(temporary)
+            old_region_path = controller.autofocus_region_path
+            old_qa_folder = controller.qa_folder
+            old_fov = controller.FOVO
+            old_params = controller.UI_PARAMS
+            controller.autofocus_region_path = str(temporary_path / "autofocus_region.json")
+            controller.qa_folder = str(temporary_path / "qa")
+            controller.FOVO = 100.0
+            controller.UI_PARAMS = {"autofocus_roi_margin_um": 0.0}
+            profile = {
+                "version": 2,
+                "offset_x_overview_fraction": 0.75,
+                "offset_y_overview_fraction": 0.0,
+                "width_overview_fraction": 0.20,
+                "height_overview_fraction": 0.20,
+                "relative_rotation_deg": 0.0,
+            }
+            Path(controller.autofocus_region_path).write_text(
+                json.dumps(profile), encoding="utf-8"
+            )
+            geometry = [{
+                "Rectangle": {
+                    "Offset": {"X": {"Value": 0.0}, "Y": {"Value": 0.0}},
+                    "Width": {"Value": 0.2},
+                    "Height": {"Value": 0.2},
+                    "Rotation": {"Value": 0.0},
+                }
+            }]
+            image = np.full((200, 300), 1000, dtype=np.uint16)
+            logger = controller.Logger("af_warning.log", temporary)
+            try:
+                result = controller.validate_and_save_autofocus_qa(
+                    image, geometry, 2, logger
+                )
+                qa_path = Path(controller.qa_folder) / "af_region_00002.tif"
+                qa_image = cv2.imread(str(qa_path), cv2.IMREAD_UNCHANGED)
+                log_text = (temporary_path / "af_warning.log").read_text(encoding="utf-8")
+            finally:
+                controller.autofocus_region_path = old_region_path
+                controller.qa_folder = old_qa_folder
+                controller.FOVO = old_fov
+                controller.UI_PARAMS = old_params
+
+            self.assertTrue(result)
+            self.assertIsNotNone(qa_image)
+            self.assertGreater(qa_image.shape[1], image.shape[1])
+            self.assertIn("will continue with the saved geometry", log_text)
+            self.assertIn("outside_overview=True", log_text)
+
 
 class MosaicGeometryTests(unittest.TestCase):
     def test_overlap_is_relative_to_each_tile_axis(self):

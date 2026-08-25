@@ -106,7 +106,6 @@ class PersistentMonitorUI:
         self.use_clahe_var = tk.BooleanVar()
         self.use_blur_var = tk.BooleanVar()
         self.translation_rotation_only_var = tk.BooleanVar()
-        self.autofocus_qa_var = tk.BooleanVar()
         self.enable_stitching_var = tk.BooleanVar()
         self.background_stitching_var = tk.BooleanVar()
         self.setup_ui()
@@ -182,7 +181,6 @@ class PersistentMonitorUI:
             "stage_position_tolerance_um": 2.0,
             "autofocus_policy": "external_overview_only",
             "autofocus_roi_margin_um": 0.0,
-            "autofocus_qa_every_section": True,
             "translation_rotation_only": False,
             "matching_mode": "roi_template",
             "full_overview_scale": 0.5,
@@ -230,7 +228,6 @@ class PersistentMonitorUI:
             self.params["translation_rotation_only"] = self.translation_rotation_only_var.get()
             self.params["matching_mode"] = self.matching_mode_var.get()
             self.params["autofocus_policy"] = self.autofocus_policy_var.get()
-            self.params["autofocus_qa_every_section"] = self.autofocus_qa_var.get()
             self.params["enable_stitching"] = self.enable_stitching_var.get()
             self.params["stitch_in_background"] = self.background_stitching_var.get()
             self.params["stitch_blend"] = self.stitch_blend_var.get()
@@ -342,7 +339,6 @@ class PersistentMonitorUI:
         self.use_clahe_var.set(bool(self.params.get("use_clahe", False)))
         self.use_blur_var.set(bool(self.params.get("use_blur", False)))
         self.translation_rotation_only_var.set(bool(self.params.get("translation_rotation_only", False)))
-        self.autofocus_qa_var.set(bool(self.params.get("autofocus_qa_every_section", True)))
         self.enable_stitching_var.set(bool(self.params.get("enable_stitching", True)))
         self.background_stitching_var.set(bool(self.params.get("stitch_in_background", True)))
         self.feature_detector_var.set(self.params.get("feature_detector", "FAST_BRIEF"))
@@ -606,13 +602,6 @@ class PersistentMonitorUI:
             "external_overview_only",
             "legacy_tile_local",
         ).pack(side=tk.RIGHT, fill="x", expand=True)
-        self.autofocus_qa_var.set(bool(self.params.get("autofocus_qa_every_section", True)))
-        ttk.Checkbutton(
-            af_frame,
-            text="Require AF QA popup every section",
-            variable=self.autofocus_qa_var,
-        ).pack(anchor="w")
-
         stitch_frame = make_section(left_controls, "Stitching")
         self.enable_stitching_var.set(bool(self.params.get("enable_stitching", True)))
         self.background_stitching_var.set(bool(self.params.get("stitch_in_background", True)))
