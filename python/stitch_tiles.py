@@ -314,6 +314,140 @@ def _write_result(path: Path, sums, weights, dtype, channels: int, strip_rows: i
         raise IOError(f"Could not write stitched image: {path}")
 
 
+def inspect_analysis_tiff(path: str | Path) -> dict:
+    """Report the storage properties that matter for lossless analysis data."""
+    path = Path(path).resolve()
+    if tifffile is None:
+        raise RuntimeError("tifffile is required to inspect analytical TIFF files")
+    with tifffile.TiffFile(str(path)) as tif:
+        series = tif.series[0]
+        pages = list(tif.pages)
+        compression_names = sorted({page.compression.name for page in pages})
+        bits_per_sample = sorted(
+            {
+                int(value)
+                for page in pages
+                for value in (
+                    page.bitspersample
+                    if isinstance(page.bitspersample, tuple)
+                    else (page.bitspersample,)
+                )
+            }
+        )
+        return {
+            "path": str(path),
+            "size_bytes": int(path.stat().st_size),
+            "shape": [int(value) for value in series.shape],
+            "dtype": str(np.dtype(series.dtype)),
+            "bits_per_sample": bits_per_sample,
+            "bigtiff": bool(tif.is_bigtiff),
+            "compression": compression_names,
+            "uncompressed": compression_names == ["NONE"],
+            "page_count": len(pages),
+        }
+
+
+def _display_uint8(image: np.ndarray) -> tuple[np.ndarray, list[dict]]:
+    """Contrast-map scientific data to 8-bit for display only."""
+    image = np.asarray(image)
+    channels = 1 if image.ndim == 2 else int(image.shape[2])
+    planes = [image] if channels == 1 else [image[:, :, index] for index in range(channels)]
+    converted = []
+    mappings = []
+    for plane in planes:
+        values = np.asarray(plane)
+        finite = (
+            values[np.isfinite(values)]
+            if np.issubdtype(values.dtype, np.floating)
+            else values.ravel()
+        )
+        nonzero = finite[finite != 0]
+        contrast_values = nonzero if nonzero.size >= 100 else finite
+        if contrast_values.size == 0:
+            low = high = 0.0
+        else:
+            low, high = np.percentile(contrast_values, (0.5, 99.5))
+            low, high = float(low), float(high)
+        if not np.isfinite(low) or not np.isfinite(high) or high <= low:
+            low = float(np.min(finite)) if finite.size else 0.0
+            high = float(np.max(finite)) if finite.size else low
+        if high > low:
+            display_plane = np.clip(
+                (values.astype(np.float32) - low) * (255.0 / (high - low)),
+                0,
+                255,
+            )
+            display_plane = np.rint(display_plane).astype(np.uint8)
+        else:
+            display_plane = np.zeros(values.shape, dtype=np.uint8)
+        converted.append(display_plane)
+        mappings.append(
+            {"input_low": low, "input_high": high, "output_low": 0, "output_high": 255}
+        )
+    if channels == 1:
+        return converted[0], mappings
+    return np.stack(converted, axis=2), mappings
+
+
+def create_native_preview(
+    analysis_tiff: str | Path,
+    preview_path: str | Path | None = None,
+    *,
+    max_dimension: int = 3000,
+) -> dict:
+    """Create a standard 8-bit PNG companion without altering the TIFF."""
+    if tifffile is None:
+        raise RuntimeError("tifffile is required to create TIFF previews")
+    analysis_tiff = Path(analysis_tiff).resolve()
+    if preview_path is None:
+        preview_path = analysis_tiff.with_name(f"{analysis_tiff.stem}_preview.png")
+    preview_path = Path(preview_path).resolve()
+    max_dimension = max(256, int(max_dimension))
+    source_storage = inspect_analysis_tiff(analysis_tiff)
+
+    source = tifffile.memmap(str(analysis_tiff), mode="r")
+    if source.ndim not in (2, 3):
+        raise ValueError(f"Unsupported analytical TIFF shape: {source.shape}")
+    stride = max(1, int(math.ceil(max(source.shape[:2]) / max_dimension)))
+    sampled = np.asarray(source[::stride, ::stride]).copy()
+    source_shape = [int(value) for value in source.shape]
+    del source
+    display, mappings = _display_uint8(sampled)
+
+    preview_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = preview_path.with_name(
+        f"{preview_path.stem}.partial-{os.getpid()}{preview_path.suffix}"
+    )
+    try:
+        if not cv2.imwrite(
+            str(temporary), display, [cv2.IMWRITE_PNG_COMPRESSION, 3]
+        ):
+            raise IOError(f"Could not write native preview: {temporary}")
+        os.replace(temporary, preview_path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+    check = cv2.imread(str(preview_path), cv2.IMREAD_UNCHANGED)
+    if check is None or check.dtype != np.uint8:
+        raise IOError(f"Native preview validation failed: {preview_path}")
+    preview_shape = [int(value) for value in check.shape]
+    del check
+    return {
+        "status": "complete",
+        "path": str(preview_path),
+        "format": "PNG",
+        "dtype": "uint8",
+        "display_only": True,
+        "source_tiff": str(analysis_tiff),
+        "source_shape": source_shape,
+        "source_storage": source_storage,
+        "preview_shape": preview_shape,
+        "sampling_stride": stride,
+        "contrast_mapping": mappings,
+    }
+
+
 def stitch_manifest(
     manifest_path: str | Path,
     output_path: str | Path,
@@ -322,6 +456,9 @@ def stitch_manifest(
     blend: str = "feather",
     dry_run: bool = False,
     overwrite: bool = False,
+    create_display_preview: bool = True,
+    display_preview_path: str | Path | None = None,
+    display_preview_max_dimension: int = 3000,
 ) -> dict:
     manifest_path = Path(manifest_path).resolve()
     output_path = Path(output_path).resolve()
@@ -365,6 +502,14 @@ def stitch_manifest(
             for item in placements
         ],
     }
+    planned_preview_path = (
+        Path(display_preview_path).resolve()
+        if display_preview_path is not None
+        else output_path.with_name(f"{output_path.stem}_preview.png")
+    )
+    report["display_preview_path"] = (
+        str(planned_preview_path) if create_display_preview else None
+    )
     if dry_run:
         report["status"] = "dry_run"
         return report
@@ -393,6 +538,33 @@ def stitch_manifest(
         finally:
             if partial_output.exists():
                 partial_output.unlink()
+    storage = inspect_analysis_tiff(output_path)
+    if storage["dtype"] != str(np.dtype(facts["dtype"])):
+        raise IOError(
+            f"Analytical TIFF dtype changed from {facts['dtype']} to {storage['dtype']}"
+        )
+    if not storage["uncompressed"]:
+        raise IOError(
+            f"Analytical TIFF unexpectedly uses compression: {storage['compression']}"
+        )
+    report["analysis_tiff"] = storage
+    if create_display_preview:
+        try:
+            report["display_preview"] = create_native_preview(
+                output_path,
+                planned_preview_path,
+                max_dimension=display_preview_max_dimension,
+            )
+        except Exception as exc:
+            # A viewer convenience must never invalidate a correct analytical
+            # TIFF or stop acquisition. The dedicated preview-only CLI remains
+            # strict and returns a failure if the user explicitly invokes it.
+            report["display_preview"] = {
+                "status": "failed",
+                "path": str(planned_preview_path),
+                "display_only": True,
+                "error": str(exc),
+            }
     report["status"] = "complete"
     report["completed"] = _now()
     report_path = output_path.with_suffix(output_path.suffix + ".json")
@@ -450,6 +622,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", help="Output TIFF path")
     parser.add_argument("--job", help="Controller-created stitch job JSON")
     parser.add_argument("--preview-max-dimension", type=int, default=None)
+    parser.add_argument(
+        "--display-preview-max-dimension",
+        type=int,
+        default=3000,
+        help="Maximum width/height for the native 8-bit PNG companion",
+    )
+    parser.add_argument(
+        "--no-display-preview",
+        action="store_true",
+        help="Do not create the display-only PNG companion",
+    )
+    parser.add_argument(
+        "--preview-from-tiff",
+        help="Create only a native PNG preview from an existing analytical TIFF",
+    )
     parser.add_argument("--blend", choices=("feather", "average"), default="feather")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--overwrite", action="store_true")
@@ -461,6 +648,15 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     job_path = Path(args.job).resolve() if args.job else None
     try:
+        if args.preview_from_tiff:
+            preview_output = Path(args.output).resolve() if args.output else None
+            report = create_native_preview(
+                args.preview_from_tiff,
+                preview_output,
+                max_dimension=args.display_preview_max_dimension,
+            )
+            print(json.dumps(report, indent=2))
+            return 0
         if args.project and args.section is None:
             parser.error("--section is required with --project")
         manifest, output = _paths_from_args(args)
@@ -471,6 +667,8 @@ def main(argv=None) -> int:
             blend=args.blend,
             dry_run=args.dry_run,
             overwrite=args.overwrite,
+            create_display_preview=not args.no_display_preview,
+            display_preview_max_dimension=args.display_preview_max_dimension,
         )
         print(json.dumps(report, indent=2))
         if job_path:

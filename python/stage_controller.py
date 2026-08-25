@@ -3709,6 +3709,7 @@ def persist_tile_manifest(state, logger=None):
                     "overlap_y_percent", UI_PARAMS.get("mosaic_overlap_y_percent", 10.0)
                 ),
                 "contact_sheet_path": state.get("contact_sheet_path"),
+                "contact_sheet_display_path": state.get("contact_sheet_display_path"),
                 "contact_sheet_shape": state.get("contact_sheet_shape"),
                 "mosaic_paths": state.get("mosaic_paths", []),
                 "stitch_settings": {
@@ -3833,6 +3834,10 @@ def write_tile_contact_sheet(state, aq_output_folder, logger):
         )
         state["contact_sheet_path"] = preview_path
         state["contact_sheet_shape"] = report.get("output_shape")
+        display_report = report.get("display_preview", {})
+        state["contact_sheet_display_path"] = (
+            display_report.get("path") if display_report.get("status") == "complete" else None
+        )
         state["mosaic_paths"] = [preview_path]
         state["preview_report"] = report
         if not write_tile_state(state):
@@ -3841,10 +3846,26 @@ def write_tile_contact_sheet(state, aq_output_folder, logger):
         if not persist_tile_manifest(state, logger):
             return None
         logger.log(
-            f"Saved geometry-aware raw-tile QA preview: {preview_path}; "
-            f"shape={report.get('output_shape')}, scale={report.get('preview_scale')}.",
+            f"Saved geometry-aware dtype-preserving QA tile mosaic: {preview_path}; "
+            f"shape={report.get('output_shape')}, scale={report.get('preview_scale')}, "
+            f"dtype={report.get('analysis_tiff', {}).get('dtype')}, "
+            f"bits={report.get('analysis_tiff', {}).get('bits_per_sample')}, "
+            f"compression={report.get('analysis_tiff', {}).get('compression')}, "
+            f"bigtiff={report.get('analysis_tiff', {}).get('bigtiff')}.",
             level="INFO",
         )
+        if display_report.get("status") == "complete":
+            logger.log(
+                f"Saved display-only native PNG preview: {display_report.get('path')}; "
+                "this 8-bit preview is not analysis data.",
+                level="INFO",
+            )
+        else:
+            logger.log(
+                f"Native PNG preview could not be created: {display_report.get('error')}. "
+                "The dtype-preserving TIFF is valid and acquisition will continue.",
+                level="WARN",
+            )
         return preview_path
     except Exception as exc:
         logger.log(f"Failed to build geometry-aware tile preview: {exc}", level="ERROR")
@@ -3865,6 +3886,9 @@ def enqueue_full_stitch(state, logger):
     output_path = os.path.abspath(
         os.path.join(str(ACTIVE_PROJECT.stitched), f"section_{section_number:05d}.tif")
     )
+    display_preview_path = os.path.abspath(
+        os.path.join(str(ACTIVE_PROJECT.stitched), f"section_{section_number:05d}_preview.png")
+    )
     pending_dir = ACTIVE_PROJECT.stitch_jobs / "pending"
     pending_dir.mkdir(parents=True, exist_ok=True)
     job_path = pending_dir / f"section_{section_number:05d}_{run_uuid}.json"
@@ -3876,13 +3900,21 @@ def enqueue_full_stitch(state, logger):
         "section_number": section_number,
         "manifest_path": manifest_path,
         "output_path": output_path,
+        "display_preview_path": display_preview_path,
+        "display_preview_max_dimension": int(
+            state.get(
+                "stitch_preview_max_dimension",
+                UI_PARAMS.get("stitch_preview_max_dimension", 3000),
+            )
+        ),
         "blend": str(state.get("stitch_blend", UI_PARAMS.get("stitch_blend", "feather"))),
         "created": datetime.now().isoformat(),
     }
     write_json_atomic(str(job_path), job)
     logger.log(
         f"Queued full-resolution stitch: section={section_number}, job={job_path}, "
-        f"manifest={manifest_path}, output={output_path}.",
+        f"manifest={manifest_path}, analytical_output={output_path}, "
+        f"display_only_preview={display_preview_path}.",
         level="INFO",
     )
     append_acquisition_event(
@@ -3891,6 +3923,7 @@ def enqueue_full_stitch(state, logger):
         section_number=section_number,
         job_path=str(job_path),
         output_path=output_path,
+        display_preview_path=display_preview_path,
     )
 
     script_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stitch_tiles.py")
@@ -3901,6 +3934,15 @@ def enqueue_full_stitch(state, logger):
         str(job_path),
         "--blend",
         str(state.get("stitch_blend", UI_PARAMS.get("stitch_blend", "feather"))),
+        "--display-preview-max-dimension",
+        str(
+            int(
+                state.get(
+                    "stitch_preview_max_dimension",
+                    UI_PARAMS.get("stitch_preview_max_dimension", 3000),
+                )
+            )
+        ),
         "--overwrite",
     ]
     stitch_log_path = ACTIVE_PROJECT.logs / f"stitch_section_{section_number:05d}.log"
@@ -4000,6 +4042,7 @@ def finalize_tile_section(state, logger, aq_output_folder, current_stage_x_m=Non
             run_uuid=run_uuid,
             tile_manifest_path=state.get("manifest_path"),
             preview_path=contact_sheet_path,
+            display_preview_path=state.get("contact_sheet_display_path"),
             stitch_job=stitch_job,
             completed_at=state["completed_at"],
         )

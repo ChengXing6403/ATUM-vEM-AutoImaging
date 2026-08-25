@@ -622,7 +622,7 @@ class PersistentMonitorUI:
         ttk.Checkbutton(
             stitch_frame, text="Run stitch in background", variable=self.background_stitching_var
         ).pack(anchor="w")
-        make_param_input(stitch_frame, "QA preview max dimension", "stitch_preview_max_dimension")
+        make_param_input(stitch_frame, "Preview max dimension", "stitch_preview_max_dimension")
         row_blend = ttk.Frame(stitch_frame); row_blend.pack(fill="x", pady=2)
         ttk.Label(row_blend, text="Overlap blend").pack(side=tk.LEFT)
         self.stitch_blend_var = tk.StringVar(value=self.params.get("stitch_blend", "feather"))
@@ -631,6 +631,11 @@ class PersistentMonitorUI:
         ).pack(side=tk.RIGHT)
         ttk.Button(
             stitch_frame, text="Stitch Selected Section", command=self.stitch_selected_section
+        ).pack(fill="x", pady=2)
+        ttk.Button(
+            stitch_frame,
+            text="Create Preview From Existing Stitch",
+            command=self.preview_selected_stitch,
         ).pack(fill="x", pady=2)
 
         # Auto-Stig Parameters
@@ -662,6 +667,7 @@ class PersistentMonitorUI:
             "--manifest", manifest,
             "--output", output,
             "--blend", self.stitch_blend_var.get(),
+            "--display-preview-max-dimension", str(self._stitch_preview_max_dimension()),
             "--overwrite",
         ]
         try:
@@ -679,7 +685,65 @@ class PersistentMonitorUI:
             messagebox.showinfo(
                 "Stitching",
                 f"Started section {section} stitch (PID {process.pid}).\n\n"
-                f"Output: {output}\nLog: {log_path}",
+                f"Analysis TIFF: {output}\n"
+                f"Display preview: {os.path.splitext(output)[0]}_preview.png\n"
+                f"Log: {log_path}",
+                parent=self.root,
+            )
+        except Exception as exc:
+            messagebox.showerror("Stitching", str(exc), parent=self.root)
+
+    def _stitch_preview_max_dimension(self):
+        """Read the live field without requiring a separate Save click first."""
+        try:
+            value = self.entries["stitch_preview_max_dimension"].get()
+            return max(256, int(float(value)))
+        except (KeyError, TypeError, ValueError):
+            return max(256, int(self.params.get("stitch_preview_max_dimension", 3000)))
+
+    def preview_selected_stitch(self):
+        """Create a native-viewable companion for an already stitched TIFF."""
+        section = int(self.current_section)
+        analysis_tiff = os.path.join(stitched_folder, f"section_{section:05d}.tif")
+        if not os.path.exists(analysis_tiff):
+            messagebox.showerror(
+                "Stitching",
+                f"No analytical stitch exists for section {section}:\n{analysis_tiff}",
+                parent=self.root,
+            )
+            return
+        preview_path = os.path.join(stitched_folder, f"section_{section:05d}_preview.png")
+        log_path = os.path.join(
+            str(ACTIVE_PROJECT.logs), f"manual_preview_section_{section:05d}.log"
+        )
+        command = [
+            sys.executable,
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "stitch_tiles.py"),
+            "--preview-from-tiff", analysis_tiff,
+            "--output", preview_path,
+            "--display-preview-max-dimension", str(self._stitch_preview_max_dimension()),
+        ]
+        try:
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
+            with open(log_path, "a", encoding="utf-8") as log_stream:
+                completed = subprocess.run(
+                    command,
+                    stdout=log_stream,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            if completed.returncode != 0:
+                raise RuntimeError(
+                    f"Preview creation failed with exit code {completed.returncode}. "
+                    f"See {log_path}"
+                )
+            self.render_image()
+            messagebox.showinfo(
+                "Stitching",
+                f"Created display-only 8-bit PNG:\n{preview_path}\n\n"
+                f"The analytical TIFF was not modified.\nLog: {log_path}",
                 parent=self.root,
             )
         except Exception as exc:
@@ -732,12 +796,27 @@ class PersistentMonitorUI:
         if not folder:
             return None
 
-        prefix = {
-            "af_qa": f"af_region_{idx:05d}",
-            "stitched": f"section_{idx:05d}",
-        }.get(display, f"{display}_{idx}")
-        for ext in ['.png', '.jpg', '.jpeg', '.tif', '.tiff']:
-            candidate = os.path.join(folder, f"{prefix}{ext}")
+        if display == "stitched":
+            filenames = [
+                f"section_{idx:05d}_preview.png",
+                f"section_{idx:05d}.tif",
+                f"section_{idx:05d}.tiff",
+            ]
+        elif display == "acquired":
+            filenames = [
+                f"acquired_{idx}_preview.png",
+                f"acquired_{idx}.tif",
+                f"acquired_{idx}.tiff",
+            ]
+        else:
+            prefix = {
+                "af_qa": f"af_region_{idx:05d}",
+            }.get(display, f"{display}_{idx}")
+            filenames = [
+                f"{prefix}{ext}" for ext in ['.png', '.jpg', '.jpeg', '.tif', '.tiff']
+            ]
+        for filename in filenames:
+            candidate = os.path.join(folder, filename)
             if os.path.exists(candidate):
                 return candidate
         return None

@@ -43,9 +43,11 @@ Key project paths are:
 - `overview_images/overview_N.tif`: overview input for section N.
 - `templates_and_metadata/`: matching crops and transforms.
 - `Aquired_ROI/section_NNNNN/`: raw individual tiles and `tile_manifest.json`.
-- `Aquired_ROI/acquired_N.tif`: geometry-aware QA preview of all tiles.
+- `Aquired_ROI/acquired_N.tif`: geometry-aware, dtype-preserving QA mosaic of all tiles.
+- `Aquired_ROI/acquired_N_preview.png`: native-viewable, display-only mosaic preview.
 - `qa/af_region_NNNNN.tif`: accepted autofocus/ROI overlay.
 - `stitched/section_NNNNN.tif`: full-resolution position-aware stitch.
+- `stitched/section_NNNNN_preview.png`: native-viewable, display-only stitch preview.
 - `state/sections/`: authoritative section progress for non-legacy projects.
 - `logs/logs.txt` and `state/events.jsonl`: detailed run and tile-transition logs.
 
@@ -103,6 +105,19 @@ headers and streamed one at a time instead of all being retained in memory. The 
 synchronously after the last tile; the full-resolution stitch can run in a separate background
 Python process.
 
+The stitched TIFF is the analytical source of truth. It preserves the source dtype (including all
+16 bits of a `uint16` acquisition), is written uncompressed, and uses BigTIFF so outputs larger than
+4 GB remain valid. BigTIFF and scientific 16-bit grayscale are not supported by many native Windows
+image viewers even though the file is valid and readable by Python/ImageJ. After writing, the
+stitcher reopens the TIFF header and fails the job if its dtype changed or any TIFF compression was
+introduced. These facts are recorded under `analysis_tiff` in the `.tif.json` report.
+
+Every stitch also creates an 8-bit PNG companion ending in `_preview.png`. It is downsampled to the
+configured maximum dimension and contrast-mapped using display percentiles. This conversion is only
+for viewing; it does not modify the TIFF and must not be used for quantitative analysis. PNG's file
+compression is lossless, but the 16-to-8-bit display conversion and optional downsampling are not.
+The exact sampling stride and contrast mapping are recorded under `display_preview` in the report.
+
 Examples:
 
 ```powershell
@@ -114,10 +129,15 @@ python python\stitch_tiles.py --tile-dir "C:\path\to\Aquired_ROI\section_00100" 
 
 # Inspect placement and memory estimates without writing an image.
 python python\stitch_tiles.py --manifest "C:\path\to\tile_manifest.json" --dry-run
+
+# Make a display preview for a stitch that already exists; the TIFF is not changed.
+python python\stitch_tiles.py --preview-from-tiff "C:\path\to\section_00100.tif"
 ```
 
-The monitor also has `Stitch Selected Section`. Stitch reports are saved beside the TIFF as
-`.tif.json`, while automatic job records move from `stitch_jobs/pending` to `completed` or `failed`.
+The monitor has `Stitch Selected Section` and `Create Preview From Existing Stitch`. Its stitched
+and acquired views prefer the PNG companion when one exists. Stitch reports are saved beside the
+TIFF as `.tif.json`, while automatic job records move from `stitch_jobs/pending` to `completed` or
+`failed`.
 
 ## Matching modes
 

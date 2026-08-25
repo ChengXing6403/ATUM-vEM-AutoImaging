@@ -1,3 +1,4 @@
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -24,7 +25,7 @@ from project_management import (
     rollback_from_section,
     write_section_manifest,
 )
-from stitch_tiles import stitch_manifest
+from stitch_tiles import create_native_preview, stitch_manifest
 
 
 class ExternalAutofocusTests(unittest.TestCase):
@@ -335,12 +336,33 @@ class StitchingTests(unittest.TestCase):
             report = stitch_manifest(manifest_path, output, overwrite=True)
             stitched = tifffile.imread(output)
             self.assertEqual(stitched.dtype, np.uint16)
+            with tifffile.TiffFile(output) as tif:
+                self.assertTrue(tif.is_bigtiff)
+                self.assertEqual(tif.pages[0].compression.name, "NONE")
+                self.assertEqual(int(tif.pages[0].bitspersample), 16)
             self.assertEqual(report["tile_count"], 2)
             self.assertEqual(report["center_source"], "target")
             self.assertEqual({item["center_source"] for item in report["placements"]}, {"target"})
             self.assertAlmostEqual(report["rotation_deg"], angle)
             self.assertGreater(np.count_nonzero(stitched), 0)
             self.assertEqual(int(stitched.max()), 2000)
+            self.assertEqual(report["analysis_tiff"]["dtype"], "uint16")
+            self.assertEqual(report["analysis_tiff"]["bits_per_sample"], [16])
+            self.assertTrue(report["analysis_tiff"]["uncompressed"])
+            display_preview = folder / "stitched_preview.png"
+            self.assertTrue(display_preview.exists())
+            preview = cv2.imread(str(display_preview), cv2.IMREAD_UNCHANGED)
+            self.assertIsNotNone(preview)
+            self.assertEqual(preview.dtype, np.uint8)
+            self.assertTrue(report["display_preview"]["display_only"])
+            self.assertEqual(report["display_preview"]["path"], str(display_preview))
+            before_preview_hash = hashlib.sha256(output.read_bytes()).hexdigest()
+            manual_preview = folder / "manual_native_preview.png"
+            manual_report = create_native_preview(output, manual_preview)
+            after_preview_hash = hashlib.sha256(output.read_bytes()).hexdigest()
+            self.assertEqual(before_preview_hash, after_preview_hash)
+            self.assertEqual(manual_report["source_storage"]["dtype"], "uint16")
+            self.assertTrue(manual_preview.exists())
             self.assertTrue(output.with_suffix(".tif.json").exists())
 
 
