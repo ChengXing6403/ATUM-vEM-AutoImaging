@@ -12,7 +12,14 @@ import subprocess
 import sys
 import tifffile
 
-from project_management import ProjectManager, rollback_candidates, rollback_from_section
+from project_management import (
+    ACQUISITION_STITCH_DEFAULTS,
+    STITCH_DEFAULTS_VERSION,
+    ProjectManager,
+    apply_acquisition_stitch_defaults,
+    rollback_candidates,
+    rollback_from_section,
+)
 
 PROJECT_MANAGER = ProjectManager()
 ACTIVE_PROJECT = PROJECT_MANAGER.active()
@@ -190,10 +197,10 @@ class PersistentMonitorUI:
             "bf_max_features": 12000,
             "enable_stitching": True,
             "stitch_in_background": True,
-            "stitch_blend": "feather",
+            "stitch_blend": ACQUISITION_STITCH_DEFAULTS["stitch_blend"],
             "stitch_preview_max_dimension": 3000,
-            "stitch_registration": "stage",
-            "stitch_overlap_search": "expected",
+            "stitch_registration": ACQUISITION_STITCH_DEFAULTS["stitch_registration"],
+            "stitch_overlap_search": ACQUISITION_STITCH_DEFAULTS["stitch_overlap_search"],
             "stitch_match_qa": True,
             "stitch_registration_scale": 0.35,
             "stitch_registration_max_features": 12000,
@@ -201,8 +208,9 @@ class PersistentMonitorUI:
             "stitch_registration_min_matches": 8,
             "stitch_registration_inlier_threshold_px": 5.0,
             "stitch_registration_max_correction_px": 512.0,
-            "stitch_mask_inset_px": 0.0,
+            "stitch_mask_inset_px": ACQUISITION_STITCH_DEFAULTS["stitch_mask_inset_px"],
             "stitch_mask_qa": False,
+            "stitch_defaults_version": STITCH_DEFAULTS_VERSION,
         }
         if not os.path.exists(params_path):
             return defaults
@@ -215,6 +223,7 @@ class PersistentMonitorUI:
                 f"Could not read project parameters; defaults will be used.\n\n{exc}",
             )
             return defaults
+        apply_acquisition_stitch_defaults(loaded)
         for k, v in defaults.items():
             if k not in loaded:
                 loaded[k] = v
@@ -272,7 +281,7 @@ class PersistentMonitorUI:
                 raise ValueError("stitch_registration_inlier_threshold_px must be positive")
             if float(self.params.get("stitch_registration_max_correction_px", 512.0)) <= 0:
                 raise ValueError("stitch_registration_max_correction_px must be positive")
-            if float(self.params.get("stitch_mask_inset_px", 0.0)) < 0:
+            if float(self.params.get("stitch_mask_inset_px", 100.0)) < 0:
                 raise ValueError("stitch_mask_inset_px cannot be negative")
 
             os.makedirs(os.path.dirname(params_path), exist_ok=True)
@@ -382,11 +391,11 @@ class PersistentMonitorUI:
         self.feature_detector_var.set(self.params.get("feature_detector", "FAST_BRIEF"))
         self.matching_mode_var.set(self.params.get("matching_mode", "roi_template"))
         self.autofocus_policy_var.set(self.params.get("autofocus_policy", "external_overview_only"))
-        selected_blend = self.params.get("stitch_blend", "feather")
+        selected_blend = self.params.get("stitch_blend", "priority")
         self.stitch_blend_var.set(selected_blend)
-        self.stitch_registration_var.set(self.params.get("stitch_registration", "stage"))
+        self.stitch_registration_var.set(self.params.get("stitch_registration", "sift"))
         self.stitch_overlap_search_var.set(
-            "half" if selected_blend == "priority" else self.params.get("stitch_overlap_search", "expected")
+            "half" if selected_blend == "priority" else self.params.get("stitch_overlap_search", "half")
         )
 
     def reset_autofocus_region(self):
@@ -659,7 +668,7 @@ class PersistentMonitorUI:
         make_param_input(stitch_frame, "Preview max dimension", "stitch_preview_max_dimension")
         row_blend = ttk.Frame(stitch_frame); row_blend.pack(fill="x", pady=2)
         ttk.Label(row_blend, text="Overlap compositor").pack(side=tk.LEFT)
-        initial_stitch_blend = self.params.get("stitch_blend", "feather")
+        initial_stitch_blend = self.params.get("stitch_blend", "priority")
         self.stitch_blend_var = tk.StringVar(value=initial_stitch_blend)
         ttk.OptionMenu(
             row_blend,
@@ -673,7 +682,7 @@ class PersistentMonitorUI:
         row_registration = ttk.Frame(stitch_frame); row_registration.pack(fill="x", pady=2)
         ttk.Label(row_registration, text="Registration").pack(side=tk.LEFT)
         self.stitch_registration_var = tk.StringVar(
-            value=self.params.get("stitch_registration", "stage")
+            value=self.params.get("stitch_registration", "sift")
         )
         ttk.OptionMenu(
             row_registration,
@@ -689,7 +698,7 @@ class PersistentMonitorUI:
             value=(
                 "half"
                 if initial_stitch_blend == "priority"
-                else self.params.get("stitch_overlap_search", "expected")
+                else self.params.get("stitch_overlap_search", "half")
             )
         )
         ttk.OptionMenu(
@@ -794,7 +803,7 @@ class PersistentMonitorUI:
             "--registration-max-correction-px",
             str(self._live_numeric_param("stitch_registration_max_correction_px", 512.0)),
             "--mask-inset-px",
-            str(self._live_numeric_param("stitch_mask_inset_px", 0.0)),
+            str(self._live_numeric_param("stitch_mask_inset_px", 100.0)),
             "--display-preview-max-dimension", str(self._stitch_preview_max_dimension()),
             "--overwrite",
         ]
@@ -825,7 +834,7 @@ class PersistentMonitorUI:
             if selected_blend == "priority":
                 compositor_text += " (lowest tile number wins)"
             mask_qa_text = (
-                f"Mask inset: {self._live_numeric_param('stitch_mask_inset_px', 0.0):g}px; "
+                f"Mask inset: {self._live_numeric_param('stitch_mask_inset_px', 100.0):g}px; "
                 + (
                     f"QA: {os.path.splitext(output)[0]}_mask_qa\n"
                     if self.stitch_mask_qa_var.get()

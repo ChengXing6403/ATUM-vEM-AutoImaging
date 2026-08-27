@@ -20,13 +20,17 @@ if str(PYTHON_ROOT) not in sys.path:
 import RoiIdentEllPoly as selector
 import stage_controller as controller
 from project_management import (
+    ACQUISITION_STITCH_DEFAULTS,
+    STITCH_DEFAULTS_VERSION,
     ProjectManager,
+    apply_acquisition_stitch_defaults,
     next_section_number,
     rollback_candidates,
     rollback_from_section,
     write_section_manifest,
 )
 from stitch_tiles import (
+    build_parser,
     create_legacy_folder_manifest,
     create_native_preview,
     resolve_registration_mode,
@@ -347,16 +351,58 @@ class ProjectStateTests(unittest.TestCase):
 
 
 class StitchingTests(unittest.TestCase):
-    def test_registration_defaults_to_sift_only_for_mask_inset_sweep(self):
+    def test_registration_defaults_to_sift_for_sweep_and_normal_cli(self):
         self.assertEqual(
             resolve_registration_mode(None, mask_inset_sweep=True), "sift"
         )
         self.assertEqual(
-            resolve_registration_mode(None, mask_inset_sweep=False), "stage"
+            resolve_registration_mode(None, mask_inset_sweep=False), "sift"
         )
         self.assertEqual(
             resolve_registration_mode("fast", mask_inset_sweep=True), "fast"
         )
+
+    def test_acquisition_stitch_defaults_migrate_once_and_preserve_custom_values(self):
+        legacy = {
+            "stitch_blend": "feather",
+            "stitch_registration": "stage",
+            "stitch_overlap_search": "expected",
+            "stitch_mask_inset_px": 0.0,
+        }
+        apply_acquisition_stitch_defaults(legacy)
+        for key, value in ACQUISITION_STITCH_DEFAULTS.items():
+            self.assertEqual(legacy[key], value)
+        self.assertEqual(legacy["stitch_defaults_version"], STITCH_DEFAULTS_VERSION)
+
+        customized = {
+            "stitch_defaults_version": STITCH_DEFAULTS_VERSION,
+            "stitch_blend": "average",
+            "stitch_registration": "fast",
+            "stitch_overlap_search": "full",
+            "stitch_mask_inset_px": 25.0,
+        }
+        apply_acquisition_stitch_defaults(customized)
+        self.assertEqual(customized["stitch_blend"], "average")
+        self.assertEqual(customized["stitch_registration"], "fast")
+        self.assertEqual(customized["stitch_overlap_search"], "full")
+        self.assertEqual(customized["stitch_mask_inset_px"], 25.0)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            defaults = controller.load_params_from_ui_format(
+                str(Path(temporary) / "missing_params.json")
+            )
+        for key, value in ACQUISITION_STITCH_DEFAULTS.items():
+            self.assertEqual(defaults[key], value)
+
+        cli = build_parser().parse_args(["--manifest", "tile_manifest.json"])
+        self.assertEqual(cli.blend, "priority")
+        self.assertIsNone(cli.registration)
+        self.assertEqual(
+            resolve_registration_mode(cli.registration, mask_inset_sweep=False),
+            "sift",
+        )
+        self.assertEqual(cli.overlap_search, "half")
+        self.assertEqual(cli.mask_inset_px, 100.0)
 
     @staticmethod
     def _raw_rotated_tile(path, value, width_um, height_um, angle_deg, pixels_per_um):

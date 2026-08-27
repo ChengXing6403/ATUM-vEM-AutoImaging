@@ -45,10 +45,10 @@ def _now() -> str:
 def resolve_registration_mode(
     requested: str | None, *, mask_inset_sweep: bool = False
 ) -> str:
-    """Apply the context-specific CLI registration default."""
+    """Apply the current operational CLI registration default."""
     if requested:
         return str(requested).strip().lower()
-    return "sift" if mask_inset_sweep else "stage"
+    return "sift"
 
 
 def _atomic_json(path: Path, value) -> None:
@@ -1296,10 +1296,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--blend",
         choices=("feather", "average", "priority"),
-        default="feather",
+        default="priority",
         help=(
             "Overlap compositor. priority makes the lowest tile_index authoritative "
-            "and forces facing-half feature matching"
+            "and forces facing-half feature matching (default: priority)"
         ),
     )
     parser.add_argument(
@@ -1308,14 +1308,17 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Placement mode: stage-only baseline, SIFT, or FAST keypoints with BRISK "
-            "descriptors (default: SIFT for --mask-inset-sweep; stage otherwise)"
+            "descriptors (default: SIFT)"
         ),
     )
     parser.add_argument(
         "--overlap-search",
         choices=OVERLAP_MODES,
-        default="expected",
-        help="Feature search area: nominal intersection, facing halves, or complete tiles",
+        default="half",
+        help=(
+            "Feature search area: nominal intersection, facing halves, or complete tiles "
+            "(default: half)"
+        ),
     )
     parser.add_argument("--registration-scale", type=float, default=0.35)
     parser.add_argument("--registration-max-features", type=int, default=12000)
@@ -1326,8 +1329,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mask-inset-px",
         type=float,
-        default=0.0,
-        help="Conservatively discard this many source pixels from every local rotated tile edge",
+        default=100.0,
+        help=(
+            "Conservatively discard this many source pixels from every local rotated tile "
+            "edge (default: 100)"
+        ),
     )
     parser.add_argument(
         "--save-mask-qa",

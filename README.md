@@ -257,6 +257,8 @@ remain unchanged.
 
 The monitor exposes stage/SIFT/FAST registration, expected/half/full feature search, matching
 thresholds, and accepted-match QA. Selecting the priority compositor sets feature search to `half`.
+New acquisition runs default to priority compositing, SIFT registration, half-tile feature search,
+and a 100 px conservative geometry-mask inset.
 It also has `Stitch Selected Section` and
 `Create Preview From Existing Stitch`. Its stitched
 and acquired views prefer the PNG companion when one exists. Stitch reports are saved beside the

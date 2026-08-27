@@ -29,7 +29,10 @@ from RoiIdentEllPoly import (
     resize_image_to_screen,
 )
 from project_management import (
+    ACQUISITION_STITCH_DEFAULTS,
+    STITCH_DEFAULTS_VERSION,
     ProjectManager,
+    apply_acquisition_stitch_defaults,
     next_section_number as next_project_section_number,
     write_section_manifest,
 )
@@ -553,10 +556,10 @@ def load_params_from_ui_format(params_path):
         "autofocus_roi_margin_um": 0.0,
         "enable_stitching": True,
         "stitch_in_background": True,
-        "stitch_blend": "feather",
+        "stitch_blend": ACQUISITION_STITCH_DEFAULTS["stitch_blend"],
         "stitch_preview_max_dimension": 3000,
-        "stitch_registration": "stage",
-        "stitch_overlap_search": "expected",
+        "stitch_registration": ACQUISITION_STITCH_DEFAULTS["stitch_registration"],
+        "stitch_overlap_search": ACQUISITION_STITCH_DEFAULTS["stitch_overlap_search"],
         "stitch_match_qa": True,
         "stitch_registration_scale": 0.35,
         "stitch_registration_max_features": 12000,
@@ -564,8 +567,9 @@ def load_params_from_ui_format(params_path):
         "stitch_registration_min_matches": 8,
         "stitch_registration_inlier_threshold_px": 5.0,
         "stitch_registration_max_correction_px": 512.0,
-        "stitch_mask_inset_px": 0.0,
+        "stitch_mask_inset_px": ACQUISITION_STITCH_DEFAULTS["stitch_mask_inset_px"],
         "stitch_mask_qa": False,
+        "stitch_defaults_version": STITCH_DEFAULTS_VERSION,
         "remove_scale_shear": False,
         "translation_rotation_only": False,
         "matching_mode": "roi_template",
@@ -583,6 +587,7 @@ def load_params_from_ui_format(params_path):
             return defaults
     except (OSError, ValueError, TypeError):
         return defaults
+    apply_acquisition_stitch_defaults(loaded)
     for k, v in defaults.items():
         if k not in loaded:
             loaded[k] = v
@@ -2328,13 +2333,13 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
         ),
         "enable_stitching": bool(UI_PARAMS.get("enable_stitching", True)),
         "stitch_in_background": bool(UI_PARAMS.get("stitch_in_background", True)),
-        "stitch_blend": str(UI_PARAMS.get("stitch_blend", "feather")),
+        "stitch_blend": str(UI_PARAMS.get("stitch_blend", "priority")),
         "stitch_preview_max_dimension": int(
             UI_PARAMS.get("stitch_preview_max_dimension", 3000)
         ),
-        "stitch_registration": str(UI_PARAMS.get("stitch_registration", "stage")),
+        "stitch_registration": str(UI_PARAMS.get("stitch_registration", "sift")),
         "stitch_overlap_search": str(
-            UI_PARAMS.get("stitch_overlap_search", "expected")
+            UI_PARAMS.get("stitch_overlap_search", "half")
         ),
         "stitch_match_qa": bool(UI_PARAMS.get("stitch_match_qa", True)),
         "stitch_registration_scale": float(
@@ -2355,7 +2360,7 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
         "stitch_registration_max_correction_px": float(
             UI_PARAMS.get("stitch_registration_max_correction_px", 512.0)
         ),
-        "stitch_mask_inset_px": float(UI_PARAMS.get("stitch_mask_inset_px", 0.0)),
+        "stitch_mask_inset_px": float(UI_PARAMS.get("stitch_mask_inset_px", 100.0)),
         "stitch_mask_qa": bool(UI_PARAMS.get("stitch_mask_qa", False)),
         "base_stage_x_m": float(base_x_m),
         "base_stage_y_m": float(base_y_m),
@@ -3487,13 +3492,13 @@ def prepare_overview_section(image, section_number, overview_folder, output_fold
             "as_step": float(STEP_SIZE_STIG),
             "enable_stitching": bool(UI_PARAMS.get("enable_stitching", True)),
             "stitch_in_background": bool(UI_PARAMS.get("stitch_in_background", True)),
-            "stitch_blend": str(UI_PARAMS.get("stitch_blend", "feather")),
+            "stitch_blend": str(UI_PARAMS.get("stitch_blend", "priority")),
             "stitch_preview_max_dimension": int(
                 UI_PARAMS.get("stitch_preview_max_dimension", 3000)
             ),
-            "stitch_registration": str(UI_PARAMS.get("stitch_registration", "stage")),
+            "stitch_registration": str(UI_PARAMS.get("stitch_registration", "sift")),
             "stitch_overlap_search": str(
-                UI_PARAMS.get("stitch_overlap_search", "expected")
+                UI_PARAMS.get("stitch_overlap_search", "half")
             ),
             "stitch_match_qa": bool(UI_PARAMS.get("stitch_match_qa", True)),
             "stitch_registration_scale": float(
@@ -3514,7 +3519,7 @@ def prepare_overview_section(image, section_number, overview_folder, output_fold
             "stitch_registration_max_correction_px": float(
                 UI_PARAMS.get("stitch_registration_max_correction_px", 512.0)
             ),
-            "stitch_mask_inset_px": float(UI_PARAMS.get("stitch_mask_inset_px", 0.0)),
+            "stitch_mask_inset_px": float(UI_PARAMS.get("stitch_mask_inset_px", 100.0)),
             "stitch_mask_qa": bool(UI_PARAMS.get("stitch_mask_qa", False)),
         },
         "prepared_at": datetime.now().isoformat(),
@@ -3825,12 +3830,12 @@ def persist_tile_manifest(state, logger=None):
                 "stitch_settings": {
                     "enabled": bool(state.get("enable_stitching", True)),
                     "background": bool(state.get("stitch_in_background", True)),
-                    "blend": state.get("stitch_blend", "feather"),
+                    "blend": state.get("stitch_blend", "priority"),
                     "preview_max_dimension": state.get(
                         "stitch_preview_max_dimension", 3000
                     ),
-                    "registration": state.get("stitch_registration", "stage"),
-                    "overlap_search": state.get("stitch_overlap_search", "expected"),
+                    "registration": state.get("stitch_registration", "sift"),
+                    "overlap_search": state.get("stitch_overlap_search", "half"),
                     "match_qa": bool(state.get("stitch_match_qa", True)),
                     "registration_scale": state.get("stitch_registration_scale", 0.35),
                     "registration_max_features": state.get(
@@ -3846,7 +3851,7 @@ def persist_tile_manifest(state, logger=None):
                     "registration_max_correction_px": state.get(
                         "stitch_registration_max_correction_px", 512.0
                     ),
-                    "mask_inset_px": state.get("stitch_mask_inset_px", 0.0),
+                    "mask_inset_px": state.get("stitch_mask_inset_px", 100.0),
                     "mask_qa": bool(state.get("stitch_mask_qa", False)),
                 },
                 "tiles": state.get("tiles", [])
@@ -3938,9 +3943,9 @@ def save_tile_image_and_update_state(state, tile_index, imagei, image_id, logger
 
 def resolved_stitch_compositing(state):
     """Return the configured compositor and its effective feature-search area."""
-    blend = str(state.get("stitch_blend", UI_PARAMS.get("stitch_blend", "feather")))
+    blend = str(state.get("stitch_blend", UI_PARAMS.get("stitch_blend", "priority")))
     overlap_search = str(
-        state.get("stitch_overlap_search", UI_PARAMS.get("stitch_overlap_search", "expected"))
+        state.get("stitch_overlap_search", UI_PARAMS.get("stitch_overlap_search", "half"))
     )
     if blend == "priority":
         overlap_search = "half"
@@ -3983,7 +3988,7 @@ def write_tile_contact_sheet(state, aq_output_folder, logger):
             ),
             blend=stitch_blend,
             registration=str(
-                state.get("stitch_registration", UI_PARAMS.get("stitch_registration", "stage"))
+                state.get("stitch_registration", UI_PARAMS.get("stitch_registration", "sift"))
             ),
             overlap_search=stitch_overlap_search,
             save_match_qa=bool(
@@ -4026,7 +4031,7 @@ def write_tile_contact_sheet(state, aq_output_folder, logger):
                 )
             ),
             mask_inset_px=float(
-                state.get("stitch_mask_inset_px", UI_PARAMS.get("stitch_mask_inset_px", 0.0))
+                state.get("stitch_mask_inset_px", UI_PARAMS.get("stitch_mask_inset_px", 100.0))
             ),
             save_mask_qa=bool(
                 state.get("stitch_mask_qa", UI_PARAMS.get("stitch_mask_qa", False))
@@ -4138,7 +4143,7 @@ def enqueue_full_stitch(state, logger):
         ),
         "blend": stitch_blend,
         "registration": str(
-            state.get("stitch_registration", UI_PARAMS.get("stitch_registration", "stage"))
+            state.get("stitch_registration", UI_PARAMS.get("stitch_registration", "sift"))
         ),
         "overlap_search": stitch_overlap_search,
         "match_qa": bool(
@@ -4179,7 +4184,7 @@ def enqueue_full_stitch(state, logger):
             )
         ),
         "mask_inset_px": float(
-            state.get("stitch_mask_inset_px", UI_PARAMS.get("stitch_mask_inset_px", 0.0))
+            state.get("stitch_mask_inset_px", UI_PARAMS.get("stitch_mask_inset_px", 100.0))
         ),
         "mask_qa": bool(
             state.get("stitch_mask_qa", UI_PARAMS.get("stitch_mask_qa", False))
@@ -4219,7 +4224,7 @@ def enqueue_full_stitch(state, logger):
         "--blend",
         stitch_blend,
         "--registration",
-        str(state.get("stitch_registration", UI_PARAMS.get("stitch_registration", "stage"))),
+        str(state.get("stitch_registration", UI_PARAMS.get("stitch_registration", "sift"))),
         "--overlap-search",
         stitch_overlap_search,
         "--registration-scale",
@@ -4281,7 +4286,7 @@ def enqueue_full_stitch(state, logger):
             float(
                 state.get(
                     "stitch_mask_inset_px",
-                    UI_PARAMS.get("stitch_mask_inset_px", 0.0),
+                    UI_PARAMS.get("stitch_mask_inset_px", 100.0),
                 )
             )
         ),
@@ -4767,11 +4772,11 @@ def main():
         )
     logger.log(
         "Stitch settings: "
-        f"registration={params.get('stitch_registration', 'stage')}, "
-        f"overlap_search={params.get('stitch_overlap_search', 'expected')}, "
-        f"blend={params.get('stitch_blend', 'feather')}, "
+        f"registration={params.get('stitch_registration', 'sift')}, "
+        f"overlap_search={params.get('stitch_overlap_search', 'half')}, "
+        f"blend={params.get('stitch_blend', 'priority')}, "
         f"match_qa={bool(params.get('stitch_match_qa', True))}, "
-        f"mask_inset_px={float(params.get('stitch_mask_inset_px', 0.0)):.2f}, "
+        f"mask_inset_px={float(params.get('stitch_mask_inset_px', 100.0)):.2f}, "
         f"mask_qa={bool(params.get('stitch_mask_qa', False))}, "
         f"registration_scale={float(params.get('stitch_registration_scale', 0.35)):.3f}, "
         f"max_features={int(params.get('stitch_registration_max_features', 12000))}, "

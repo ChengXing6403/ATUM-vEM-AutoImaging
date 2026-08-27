@@ -20,6 +20,37 @@ import uuid
 
 PROJECT_SCHEMA_VERSION = 1
 TERMINAL_SECTION_STATES = {"complete", "skipped"}
+STITCH_DEFAULTS_VERSION = 2
+ACQUISITION_STITCH_DEFAULTS = {
+    "stitch_blend": "priority",
+    "stitch_registration": "sift",
+    "stitch_overlap_search": "half",
+    "stitch_mask_inset_px": 100.0,
+}
+_LEGACY_STITCH_DEFAULTS = {
+    "stitch_blend": "feather",
+    "stitch_registration": "stage",
+    "stitch_overlap_search": "expected",
+    "stitch_mask_inset_px": 0.0,
+}
+
+
+def apply_acquisition_stitch_defaults(params: dict) -> dict:
+    """Add current defaults and migrate the exact former default configuration once."""
+    try:
+        version = int(params.get("stitch_defaults_version", 1))
+    except (TypeError, ValueError):
+        version = 1
+    was_legacy_default = all(
+        params.get(key, old_value) == old_value
+        for key, old_value in _LEGACY_STITCH_DEFAULTS.items()
+    )
+    if version < STITCH_DEFAULTS_VERSION and was_legacy_default:
+        params.update(ACQUISITION_STITCH_DEFAULTS)
+    for key, value in ACQUISITION_STITCH_DEFAULTS.items():
+        params.setdefault(key, value)
+    params["stitch_defaults_version"] = STITCH_DEFAULTS_VERSION
+    return params
 
 
 def _now() -> str:
