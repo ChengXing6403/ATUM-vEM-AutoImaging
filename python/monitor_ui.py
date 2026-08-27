@@ -109,6 +109,7 @@ class PersistentMonitorUI:
         self.enable_stitching_var = tk.BooleanVar()
         self.background_stitching_var = tk.BooleanVar()
         self.stitch_match_qa_var = tk.BooleanVar()
+        self.stitch_mask_qa_var = tk.BooleanVar()
         self.setup_ui()
 
         self.root.bind("<Up>", self.cycle_display_mode_up)
@@ -200,6 +201,8 @@ class PersistentMonitorUI:
             "stitch_registration_min_matches": 8,
             "stitch_registration_inlier_threshold_px": 5.0,
             "stitch_registration_max_correction_px": 512.0,
+            "stitch_mask_inset_px": 0.0,
+            "stitch_mask_qa": False,
         }
         if not os.path.exists(params_path):
             return defaults
@@ -244,6 +247,7 @@ class PersistentMonitorUI:
             self.params["stitch_registration"] = self.stitch_registration_var.get()
             self.params["stitch_overlap_search"] = self.stitch_overlap_search_var.get()
             self.params["stitch_match_qa"] = self.stitch_match_qa_var.get()
+            self.params["stitch_mask_qa"] = self.stitch_mask_qa_var.get()
             if self.params["stitch_blend"] == "priority":
                 self.params["stitch_overlap_search"] = "half"
                 self.stitch_overlap_search_var.set("half")
@@ -268,6 +272,8 @@ class PersistentMonitorUI:
                 raise ValueError("stitch_registration_inlier_threshold_px must be positive")
             if float(self.params.get("stitch_registration_max_correction_px", 512.0)) <= 0:
                 raise ValueError("stitch_registration_max_correction_px must be positive")
+            if float(self.params.get("stitch_mask_inset_px", 0.0)) < 0:
+                raise ValueError("stitch_mask_inset_px cannot be negative")
 
             os.makedirs(os.path.dirname(params_path), exist_ok=True)
             temporary_path = params_path + ".tmp"
@@ -372,6 +378,7 @@ class PersistentMonitorUI:
         self.enable_stitching_var.set(bool(self.params.get("enable_stitching", True)))
         self.background_stitching_var.set(bool(self.params.get("stitch_in_background", True)))
         self.stitch_match_qa_var.set(bool(self.params.get("stitch_match_qa", True)))
+        self.stitch_mask_qa_var.set(bool(self.params.get("stitch_mask_qa", False)))
         self.feature_detector_var.set(self.params.get("feature_detector", "FAST_BRIEF"))
         self.matching_mode_var.set(self.params.get("matching_mode", "roi_template"))
         self.autofocus_policy_var.set(self.params.get("autofocus_policy", "external_overview_only"))
@@ -642,6 +649,7 @@ class PersistentMonitorUI:
         self.enable_stitching_var.set(bool(self.params.get("enable_stitching", True)))
         self.background_stitching_var.set(bool(self.params.get("stitch_in_background", True)))
         self.stitch_match_qa_var.set(bool(self.params.get("stitch_match_qa", True)))
+        self.stitch_mask_qa_var.set(bool(self.params.get("stitch_mask_qa", False)))
         ttk.Checkbutton(
             stitch_frame, text="Enable automatic full stitch", variable=self.enable_stitching_var
         ).pack(anchor="w")
@@ -700,6 +708,12 @@ class PersistentMonitorUI:
         ttk.Label(
             stitch_frame,
             text="priority: lowest tile number is on top; matching uses facing halves",
+        ).pack(anchor="w")
+        make_param_input(stitch_frame, "Conservative mask inset (source px)", "stitch_mask_inset_px")
+        ttk.Checkbutton(
+            stitch_frame,
+            text="Save cropped-tile geometry-mask QA",
+            variable=self.stitch_mask_qa_var,
         ).pack(anchor="w")
         make_param_input(stitch_frame, "Registration scale", "stitch_registration_scale")
         make_param_input(
@@ -779,11 +793,15 @@ class PersistentMonitorUI:
             str(self._live_numeric_param("stitch_registration_inlier_threshold_px", 5.0)),
             "--registration-max-correction-px",
             str(self._live_numeric_param("stitch_registration_max_correction_px", 512.0)),
+            "--mask-inset-px",
+            str(self._live_numeric_param("stitch_mask_inset_px", 0.0)),
             "--display-preview-max-dimension", str(self._stitch_preview_max_dimension()),
             "--overwrite",
         ]
         if not self.stitch_match_qa_var.get():
             command.append("--no-match-qa")
+        if self.stitch_mask_qa_var.get():
+            command.append("--save-mask-qa")
         try:
             os.makedirs(os.path.dirname(log_path), exist_ok=True)
             log_stream = open(log_path, "a", encoding="utf-8")
@@ -806,6 +824,14 @@ class PersistentMonitorUI:
             compositor_text = f"Compositor: {selected_blend}"
             if selected_blend == "priority":
                 compositor_text += " (lowest tile number wins)"
+            mask_qa_text = (
+                f"Mask inset: {self._live_numeric_param('stitch_mask_inset_px', 0.0):g}px; "
+                + (
+                    f"QA: {os.path.splitext(output)[0]}_mask_qa\n"
+                    if self.stitch_mask_qa_var.get()
+                    else "QA: disabled\n"
+                )
+            )
             messagebox.showinfo(
                 "Stitching",
                 f"Started section {section} stitch (PID {process.pid}).\n\n"
@@ -813,6 +839,7 @@ class PersistentMonitorUI:
                 f"Display preview: {os.path.splitext(output)[0]}_preview.png\n"
                 f"Registration: {registration} / {selected_overlap_search}\n"
                 f"{compositor_text}\n"
+                f"{mask_qa_text}"
                 f"{match_qa_text}"
                 f"Log: {log_path}",
                 parent=self.root,

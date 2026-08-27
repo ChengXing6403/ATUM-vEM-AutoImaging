@@ -120,6 +120,9 @@ A geometry-derived validity mask excludes rotated black filler. Overlap composit
 `feather`, `average`, or `priority`. Priority mode sorts by `tile_index`: the lowest-numbered tile is
 the top authoritative layer, and later tiles fill only pixels not already covered by valid geometry.
 It never averages or feathers overlapping values, and it always uses facing-half feature matching.
+The conservative geometry mask can also be inset by a number of source-tile pixels. The inset is
+applied independently to all four edges in the tile's rotated coordinate system; the source raster
+is not rotated, resampled, or intensity-cropped. Mask vertices retain 1/256-pixel precision.
 TIFF dtype is preserved, including 16-bit data, and full outputs use BigTIFF/memory-mapped
 processing. Tiles are inspected from their headers and streamed one pair at a time instead of all
 being retained in memory. The QA preview is produced synchronously after the last tile; the
@@ -157,7 +160,7 @@ python python\stitch_tiles.py --tile-dir "C:\path\to\section_00100" `
 
 # First tile wins every overlap; matching is automatically restricted to facing halves.
 python python\stitch_tiles.py --tile-dir "C:\path\to\section_00100" `
-  --blend priority --registration fast --overwrite
+  --blend priority --registration fast --mask-inset-px 50 --save-mask-qa --overwrite
 
 # Inspect placement and memory estimates without writing an image.
 python python\stitch_tiles.py --manifest "C:\path\to\tile_manifest.json" --dry-run
@@ -226,6 +229,31 @@ always written at full resolution; `--display-preview-max-dimension` limits only
 PNG companions. For rotated legacy rasters with black filler, also supply `--rotation-deg`,
 `--content-width-px`, and `--content-height-px` so the generated masks describe the pre-rotation
 content rectangle.
+
+### Conservative geometry-mask crop sweep
+
+Use `--mask-inset-sweep` to test 10, 25, 50, 100, and 200 source pixels removed from every local
+rotated tile edge. Each configuration is stitched independently at full resolution using priority
+compositing and facing-half matching. Use `--registration sift`, `fast`, or `stage` to select the
+placement method shared by all five runs. Because the inset is removed from both opposing edges,
+each tile's pre-rotation content width and height must each be greater than twice the requested
+inset (greater than 400 px for the 200 px run).
+
+```powershell
+python python\stitch_tiles.py --tile-dir "C:\old_project\section_100_tiles" `
+  --tile-glob "tile_*.tif" --grid-cols 4 --tile-order snake `
+  --overlap-x-percent 10 --overlap-y-percent 10 `
+  --registration fast --mask-inset-sweep `
+  --display-preview-max-dimension 3000 `
+  --comparison-output-dir "C:\old_project\section_100_mask_sweep" --overwrite
+```
+
+The root contains `mask_inset_comparison_grid.png` and
+`mask_inset_comparison_report.json`. Each `inset_NNNNpx` folder contains the full-resolution TIFF,
+its display PNG and JSON report, match QA, and `cropped_tile_qa`. Every cropped-tile QA PNG has the
+source with a green retained boundary on the left and a right-hand view where magenta marks pixels
+discarded by the conservative mask. These are display-only QA files; tile and stitch intensity data
+remain unchanged.
 
 The monitor exposes stage/SIFT/FAST registration, expected/half/full feature search, matching
 thresholds, and accepted-match QA. Selecting the priority compositor sets feature search to `half`.

@@ -564,6 +564,8 @@ def load_params_from_ui_format(params_path):
         "stitch_registration_min_matches": 8,
         "stitch_registration_inlier_threshold_px": 5.0,
         "stitch_registration_max_correction_px": 512.0,
+        "stitch_mask_inset_px": 0.0,
+        "stitch_mask_qa": False,
         "remove_scale_shear": False,
         "translation_rotation_only": False,
         "matching_mode": "roi_template",
@@ -2353,6 +2355,8 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
         "stitch_registration_max_correction_px": float(
             UI_PARAMS.get("stitch_registration_max_correction_px", 512.0)
         ),
+        "stitch_mask_inset_px": float(UI_PARAMS.get("stitch_mask_inset_px", 0.0)),
+        "stitch_mask_qa": bool(UI_PARAMS.get("stitch_mask_qa", False)),
         "base_stage_x_m": float(base_x_m),
         "base_stage_y_m": float(base_y_m),
         "acquisition_rotation_deg": requested_angles[0] if requested_angles else 0.0,
@@ -3510,6 +3514,8 @@ def prepare_overview_section(image, section_number, overview_folder, output_fold
             "stitch_registration_max_correction_px": float(
                 UI_PARAMS.get("stitch_registration_max_correction_px", 512.0)
             ),
+            "stitch_mask_inset_px": float(UI_PARAMS.get("stitch_mask_inset_px", 0.0)),
+            "stitch_mask_qa": bool(UI_PARAMS.get("stitch_mask_qa", False)),
         },
         "prepared_at": datetime.now().isoformat(),
     }
@@ -3840,6 +3846,8 @@ def persist_tile_manifest(state, logger=None):
                     "registration_max_correction_px": state.get(
                         "stitch_registration_max_correction_px", 512.0
                     ),
+                    "mask_inset_px": state.get("stitch_mask_inset_px", 0.0),
+                    "mask_qa": bool(state.get("stitch_mask_qa", False)),
                 },
                 "tiles": state.get("tiles", [])
             })
@@ -4017,6 +4025,12 @@ def write_tile_contact_sheet(state, aq_output_folder, logger):
                     UI_PARAMS.get("stitch_registration_max_correction_px", 512.0),
                 )
             ),
+            mask_inset_px=float(
+                state.get("stitch_mask_inset_px", UI_PARAMS.get("stitch_mask_inset_px", 0.0))
+            ),
+            save_mask_qa=bool(
+                state.get("stitch_mask_qa", UI_PARAMS.get("stitch_mask_qa", False))
+            ),
             overwrite=True,
         )
         state["contact_sheet_path"] = preview_path
@@ -4033,6 +4047,14 @@ def write_tile_contact_sheet(state, aq_output_folder, logger):
         if not persist_tile_manifest(state, logger):
             return None
         registration_report = report.get("registration", {})
+        mask_report = report.get("geometry_mask", {})
+        logger.log(
+            "Tile conservative geometry mask: "
+            f"inset_px_per_local_edge={mask_report.get('inset_px_per_local_edge')}, "
+            f"method={mask_report.get('method')}, qa_folder={mask_report.get('qa_folder')}, "
+            f"qa_files={len(mask_report.get('qa_files', []))}.",
+            level="INFO",
+        )
         logger.log(
             "Tile stitch registration: "
             f"mode={registration_report.get('mode')}, "
@@ -4156,6 +4178,12 @@ def enqueue_full_stitch(state, logger):
                 UI_PARAMS.get("stitch_registration_max_correction_px", 512.0),
             )
         ),
+        "mask_inset_px": float(
+            state.get("stitch_mask_inset_px", UI_PARAMS.get("stitch_mask_inset_px", 0.0))
+        ),
+        "mask_qa": bool(
+            state.get("stitch_mask_qa", UI_PARAMS.get("stitch_mask_qa", False))
+        ),
         "created": datetime.now().isoformat(),
     }
     write_json_atomic(str(job_path), job)
@@ -4169,6 +4197,7 @@ def enqueue_full_stitch(state, logger):
         f"compositor={job['blend']}, registration={job['registration']}, "
         f"overlap_search={job['overlap_search']}, "
         f"{priority_log}"
+        f"mask_inset_px={job['mask_inset_px']}, mask_qa={job['mask_qa']}, "
         f"match_qa={job['match_qa']}.",
         level="INFO",
     )
@@ -4247,6 +4276,15 @@ def enqueue_full_stitch(state, logger):
                 )
             )
         ),
+        "--mask-inset-px",
+        str(
+            float(
+                state.get(
+                    "stitch_mask_inset_px",
+                    UI_PARAMS.get("stitch_mask_inset_px", 0.0),
+                )
+            )
+        ),
         "--display-preview-max-dimension",
         str(
             int(
@@ -4260,6 +4298,8 @@ def enqueue_full_stitch(state, logger):
     ]
     if not bool(state.get("stitch_match_qa", UI_PARAMS.get("stitch_match_qa", True))):
         command.append("--no-match-qa")
+    if bool(state.get("stitch_mask_qa", UI_PARAMS.get("stitch_mask_qa", False))):
+        command.append("--save-mask-qa")
     stitch_log_path = ACTIVE_PROJECT.logs / f"stitch_section_{section_number:05d}.log"
     try:
         log_stream = open(stitch_log_path, "a", encoding="utf-8")
@@ -4731,6 +4771,8 @@ def main():
         f"overlap_search={params.get('stitch_overlap_search', 'expected')}, "
         f"blend={params.get('stitch_blend', 'feather')}, "
         f"match_qa={bool(params.get('stitch_match_qa', True))}, "
+        f"mask_inset_px={float(params.get('stitch_mask_inset_px', 0.0)):.2f}, "
+        f"mask_qa={bool(params.get('stitch_mask_qa', False))}, "
         f"registration_scale={float(params.get('stitch_registration_scale', 0.35)):.3f}, "
         f"max_features={int(params.get('stitch_registration_max_features', 12000))}, "
         f"min_matches={int(params.get('stitch_registration_min_matches', 8))}, "
@@ -4858,6 +4900,8 @@ def main():
                     "stitch_registration_min_matches",
                     "stitch_registration_inlier_threshold_px",
                     "stitch_registration_max_correction_px",
+                    "stitch_mask_inset_px",
+                    "stitch_mask_qa",
                 ):
                     if setting_name in snapshot:
                         UI_PARAMS[setting_name] = snapshot[setting_name]

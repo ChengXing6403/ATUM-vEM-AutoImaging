@@ -29,6 +29,9 @@ from stitch_registration import (
     refine_placements,
 )
 
+
+MASK_INSET_SWEEP_PX = (10, 25, 50, 100, 200)
+
 try:
     import tifffile
 except ImportError:  # pragma: no cover - reported clearly by the CLI
@@ -197,13 +200,32 @@ def _placement(loaded: list[dict], px_x: float, px_y: float, scale: float) -> tu
     return result, width, height
 
 
-def _geometry_mask(tile: dict, width: int, height: int, px_x: float, px_y: float, scale: float) -> np.ndarray:
-    content_w = max(1.0, abs(float(tile["tile_w_um"])) * px_x * scale)
-    content_h = max(1.0, abs(float(tile["tile_h_um"])) * px_y * scale)
+def _geometry_mask(
+    tile: dict,
+    width: int,
+    height: int,
+    px_x: float,
+    px_y: float,
+    scale: float,
+    inset_px: float = 0.0,
+) -> np.ndarray:
+    """Return a rotated validity polygon inset along every local tile edge."""
+    scaled_inset = max(0.0, float(inset_px)) * scale
+    content_w = abs(float(tile["tile_w_um"])) * px_x * scale - 2.0 * scaled_inset
+    content_h = abs(float(tile["tile_h_um"])) * px_y * scale - 2.0 * scaled_inset
+    if content_w <= 1.0 or content_h <= 1.0:
+        raise ValueError(
+            f"Geometry-mask inset {inset_px}px removes tile {tile.get('tile_index')}; "
+            f"remaining local size would be {content_w:.2f}x{content_h:.2f}px"
+        )
     angle_screen = -float(tile.get("tile_rot_deg", 0.0))
     points = cv2.boxPoints(((0.5 * width, 0.5 * height), (content_w, content_h), angle_screen))
     mask = np.zeros((height, width), dtype=np.uint8)
-    cv2.fillConvexPoly(mask, np.round(points).astype(np.int32), 255)
+    # Fixed-point vertices preserve 1/256-pixel corner precision instead of
+    # rounding the polygon to whole pixels before rasterization.
+    subpixel_shift = 8
+    fixed_points = np.round(points * (1 << subpixel_shift)).astype(np.int32)
+    cv2.fillConvexPoly(mask, fixed_points, 255, cv2.LINE_8, subpixel_shift)
     return mask
 
 
@@ -218,7 +240,80 @@ def _blend_weight(mask: np.ndarray, blend: str) -> np.ndarray:
     return distance
 
 
-def _accumulate(placements, canvas_shape, facts, scale, blend, temporary_dir: Path, in_memory: bool):
+def _save_mask_qa(
+    image: np.ndarray,
+    mask: np.ndarray,
+    output_path: Path,
+    *,
+    tile_index: int,
+    inset_px: float,
+    max_tile_dimension: int = 1400,
+) -> dict:
+    """Save source/binary-mask QA without modifying the analytical tile."""
+    stride = max(1, int(math.ceil(max(image.shape[:2]) / max_tile_dimension)))
+    sampled_image = np.asarray(image[::stride, ::stride]).copy()
+    sampled_mask = np.asarray(mask[::stride, ::stride]).copy()
+    display, mappings = _display_uint8(sampled_image)
+    if display.ndim == 2:
+        display = cv2.cvtColor(display, cv2.COLOR_GRAY2BGR)
+    elif display.shape[2] == 1:
+        display = cv2.cvtColor(display[:, :, 0], cv2.COLOR_GRAY2BGR)
+    elif display.shape[2] == 4:
+        display = cv2.cvtColor(display, cv2.COLOR_BGRA2BGR)
+
+    boundary = display.copy()
+    contours, _ = cv2.findContours(sampled_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cv2.drawContours(boundary, contours, -1, (0, 255, 0), 2)
+    retained = display.copy()
+    retained[sampled_mask == 0] = (255, 0, 255)
+    cv2.drawContours(retained, contours, -1, (0, 255, 0), 2)
+
+    banner_height = 78
+    panel = np.zeros(
+        (banner_height + display.shape[0], display.shape[1] * 2, 3), dtype=np.uint8
+    )
+    panel[banner_height:, :display.shape[1]] = boundary
+    panel[banner_height:, display.shape[1]:] = retained
+    valid_fraction = float(np.count_nonzero(mask)) / float(mask.size)
+    cv2.putText(
+        panel,
+        f"tile {tile_index} | conservative inset={inset_px:g} source px | "
+        f"retained={100.0 * valid_fraction:.2f}%",
+        (12, 27), cv2.FONT_HERSHEY_SIMPLEX, 0.68, (255, 255, 255), 2, cv2.LINE_AA,
+    )
+    cv2.putText(
+        panel,
+        "left: source + retained boundary | right: magenta discarded, green boundary",
+        (12, 59), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (255, 255, 255), 1, cv2.LINE_AA,
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if not cv2.imwrite(str(output_path), panel, [cv2.IMWRITE_PNG_COMPRESSION, 3]):
+        raise IOError(f"Could not save geometry-mask QA image: {output_path}")
+    return {
+        "tile_index": int(tile_index),
+        "path": str(output_path),
+        "source_shape": [int(value) for value in image.shape],
+        "preview_stride": int(stride),
+        "mask_valid_pixels": int(np.count_nonzero(mask)),
+        "mask_total_pixels": int(mask.size),
+        "mask_valid_fraction": valid_fraction,
+        "contrast_mapping": mappings,
+    }
+
+
+def _accumulate(
+    placements,
+    canvas_shape,
+    facts,
+    scale,
+    blend,
+    temporary_dir: Path,
+    in_memory: bool,
+    *,
+    mask_inset_px: float = 0.0,
+    save_mask_qa: bool = False,
+    mask_qa_folder: Path | None = None,
+):
     height, width = canvas_shape
     channels = int(facts["channels"])
     sum_shape = (height, width) if channels == 1 else (height, width, channels)
@@ -231,6 +326,9 @@ def _accumulate(placements, canvas_shape, facts, scale, blend, temporary_dir: Pa
         sums[:] = 0
         weights[:] = 0
 
+    mask_qa = []
+    if save_mask_qa and mask_qa_folder is not None:
+        mask_qa_folder.mkdir(parents=True, exist_ok=True)
     ordered_placements = (
         sorted(placements, key=lambda item: int(item["tile"]["tile_index"]))
         if blend == "priority"
@@ -256,7 +354,25 @@ def _accumulate(placements, canvas_shape, facts, scale, blend, temporary_dir: Pa
         mask = _geometry_mask(
             item["tile"], tile_w, tile_h,
             float(facts["pixels_per_um_x"]), float(facts["pixels_per_um_y"]), scale,
+            inset_px=mask_inset_px,
         )
+        if save_mask_qa and mask_qa_folder is not None:
+            tile_index = int(item["tile"]["tile_index"])
+            qa_path = mask_qa_folder / f"tile_{tile_index:04d}_mask.png"
+            try:
+                mask_qa.append(
+                    _save_mask_qa(
+                        image,
+                        mask,
+                        qa_path,
+                        tile_index=tile_index,
+                        inset_px=mask_inset_px,
+                    )
+                )
+            except Exception as exc:
+                mask_qa.append(
+                    {"tile_index": tile_index, "path": str(qa_path), "error": str(exc)}
+                )
         weight = _blend_weight(mask, blend)
         x0, y0 = item["x0"], item["y0"]
         x1, y1 = x0 + tile_w, y0 + tile_h
@@ -304,7 +420,7 @@ def _accumulate(placements, canvas_shape, facts, scale, blend, temporary_dir: Pa
                 destination_sums += tile_strip
                 destination_weights += weight_strip
         del image, tile_strip, weight, weight_strip, mask
-    return sums, weights
+    return sums, weights, mask_qa
 
 
 def _write_result(path: Path, sums, weights, dtype, channels: int, strip_rows: int = 512) -> None:
@@ -497,6 +613,9 @@ def stitch_manifest(
     registration_min_matches: int = 8,
     registration_inlier_threshold_px: float = 5.0,
     registration_max_correction_px: float = 512.0,
+    mask_inset_px: float = 0.0,
+    save_mask_qa: bool = False,
+    mask_qa_folder: str | Path | None = None,
 ) -> dict:
     manifest_path = Path(manifest_path).resolve()
     output_path = Path(output_path).resolve()
@@ -511,6 +630,9 @@ def stitch_manifest(
         raise ValueError(f"registration must be one of {REGISTRATION_MODES}")
     if requested_overlap_search not in OVERLAP_MODES:
         raise ValueError(f"overlap_search must be one of {OVERLAP_MODES}")
+    mask_inset_px = float(mask_inset_px)
+    if not np.isfinite(mask_inset_px) or mask_inset_px < 0.0:
+        raise ValueError("mask_inset_px must be a finite, non-negative number")
     if registration != "stage":
         if not 0.0 < float(registration_scale) <= 1.0:
             raise ValueError("registration_scale must be greater than 0 and at most 1")
@@ -533,6 +655,11 @@ def stitch_manifest(
         Path(match_qa_folder).resolve()
         if match_qa_folder is not None
         else output_path.parent / f"{output_path.stem}_match_qa"
+    )
+    planned_mask_qa_folder = (
+        Path(mask_qa_folder).resolve()
+        if mask_qa_folder is not None
+        else output_path.parent / f"{output_path.stem}_mask_qa"
     )
     registration_pairs = []
     if dry_run or registration == "stage":
@@ -580,6 +707,15 @@ def stitch_manifest(
                 if blend == "priority"
                 else None
             ),
+        },
+        "geometry_mask": {
+            "method": "subpixel_rotated_rectangle_inset",
+            "inset_px_per_local_edge": mask_inset_px,
+            "inset_coordinate_system": "source_tile_pixels",
+            "subpixel_vertex_precision": "1/256 pixel",
+            "qa_enabled": bool(save_mask_qa),
+            "qa_folder": str(planned_mask_qa_folder) if save_mask_qa else None,
+            "qa_files": [],
         },
         "registration": {
             "mode": registration,
@@ -653,9 +789,19 @@ def stitch_manifest(
     with tempfile.TemporaryDirectory(prefix="nbif_stitch_", dir=str(output_path.parent)) as temporary:
         temporary_dir = Path(temporary)
         in_memory = estimated_bytes <= 512 * 1024 * 1024
-        sums, weights = _accumulate(
-            placements, (height, width), facts, scale, blend, temporary_dir, in_memory
+        sums, weights, mask_qa = _accumulate(
+            placements,
+            (height, width),
+            facts,
+            scale,
+            blend,
+            temporary_dir,
+            in_memory,
+            mask_inset_px=mask_inset_px,
+            save_mask_qa=save_mask_qa,
+            mask_qa_folder=planned_mask_qa_folder,
         )
+        report["geometry_mask"]["qa_files"] = mask_qa
         try:
             _write_result(
                 partial_output,
@@ -843,7 +989,12 @@ def _comparison_grid(items: list[dict], output_path: Path) -> None:
     for index, item in enumerate(items):
         row, col = divmod(index, columns)
         x0, y0 = col * cell_width, row * cell_height
-        preview = cv2.imread(str(item.get("preview_path", "")), cv2.IMREAD_COLOR)
+        preview_path = item.get("preview_path")
+        preview = (
+            cv2.imread(str(preview_path), cv2.IMREAD_COLOR)
+            if preview_path
+            else None
+        )
         label = item["label"]
         if item.get("status") == "complete" and "attempted_pairs" in item:
             label += (
@@ -905,6 +1056,9 @@ def run_all_options(manifest_path: Path, output_folder: Path, args) -> dict:
                 registration_min_matches=args.registration_min_matches,
                 registration_inlier_threshold_px=args.registration_inlier_threshold_px,
                 registration_max_correction_px=args.registration_max_correction_px,
+                mask_inset_px=float(getattr(args, "mask_inset_px", 0.0)),
+                save_mask_qa=bool(getattr(args, "save_mask_qa", False)),
+                mask_qa_folder=run_folder / "mask_qa",
             )
             if report["output_shape"] != report["full_shape"]:
                 raise RuntimeError(
@@ -939,6 +1093,86 @@ def run_all_options(manifest_path: Path, output_folder: Path, args) -> dict:
         "results": results,
     }
     _atomic_json(output_folder / "comparison_report.json", summary)
+    return summary
+
+
+def run_mask_inset_sweep(manifest_path: Path, output_folder: Path, args) -> dict:
+    """Stitch the five requested conservative geometry-mask inset values."""
+    output_folder.mkdir(parents=True, exist_ok=True)
+    results = []
+    for inset_px in MASK_INSET_SWEEP_PX:
+        label = f"inset_{inset_px:04d}px"
+        run_folder = output_folder / label
+        output = run_folder / f"{label}.tif"
+        try:
+            report = stitch_manifest(
+                manifest_path,
+                output,
+                preview_max_dimension=None,
+                blend="priority",
+                overwrite=args.overwrite,
+                create_display_preview=True,
+                display_preview_max_dimension=args.display_preview_max_dimension,
+                registration=args.registration,
+                overlap_search="half",
+                save_match_qa=not args.no_match_qa,
+                match_qa_folder=run_folder / "match_qa",
+                registration_scale=args.registration_scale,
+                registration_max_features=args.registration_max_features,
+                registration_ratio=args.registration_ratio,
+                registration_min_matches=args.registration_min_matches,
+                registration_inlier_threshold_px=args.registration_inlier_threshold_px,
+                registration_max_correction_px=args.registration_max_correction_px,
+                mask_inset_px=inset_px,
+                save_mask_qa=True,
+                mask_qa_folder=run_folder / "cropped_tile_qa",
+            )
+            if report["output_shape"] != report["full_shape"]:
+                raise RuntimeError(
+                    f"Inset sweep output was not full resolution: "
+                    f"{report['output_shape']} != {report['full_shape']}"
+                )
+            results.append(
+                {
+                    "label": label,
+                    "status": "complete",
+                    "mask_inset_px": inset_px,
+                    "output_path": str(output),
+                    "preview_path": report.get("display_preview_path"),
+                    "report_path": str(output.with_suffix(".tif.json")),
+                    "cropped_tile_qa_folder": str(run_folder / "cropped_tile_qa"),
+                    "accepted_pairs": report["registration"]["accepted_pairs"],
+                    "attempted_pairs": report["registration"]["attempted_pairs"],
+                    "full_shape": report["full_shape"],
+                    "output_shape": report["output_shape"],
+                    "is_full_resolution": report["is_full_resolution"],
+                }
+            )
+        except Exception as exc:
+            results.append(
+                {
+                    "label": label,
+                    "status": "failed",
+                    "mask_inset_px": inset_px,
+                    "error": str(exc),
+                }
+            )
+    grid_path = output_folder / "mask_inset_comparison_grid.png"
+    _comparison_grid(results, grid_path)
+    summary = {
+        "status": "complete" if all(item["status"] == "complete" for item in results) else "partial",
+        "created": _now(),
+        "manifest_path": str(manifest_path),
+        "output_folder": str(output_folder),
+        "analytical_outputs": "full_resolution",
+        "blend": "priority",
+        "registration": args.registration,
+        "overlap_search": "half",
+        "mask_insets_px": list(MASK_INSET_SWEEP_PX),
+        "comparison_grid": str(grid_path),
+        "results": results,
+    }
+    _atomic_json(output_folder / "mask_inset_comparison_report.json", summary)
     return summary
 
 
@@ -1075,6 +1309,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--registration-inlier-threshold-px", type=float, default=5.0)
     parser.add_argument("--registration-max-correction-px", type=float, default=512.0)
     parser.add_argument(
+        "--mask-inset-px",
+        type=float,
+        default=0.0,
+        help="Conservatively discard this many source pixels from every local rotated tile edge",
+    )
+    parser.add_argument(
+        "--save-mask-qa",
+        action="store_true",
+        help="Save a source-versus-retained-mask PNG for every tile",
+    )
+    parser.add_argument("--mask-qa-folder", help="Override geometry-mask QA output folder")
+    parser.add_argument(
         "--no-match-qa",
         action="store_true",
         help="Do not save per-pair accepted-match PNGs",
@@ -1102,14 +1348,20 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         help="Legacy tile content height before rotated black filler; defaults to raster height",
     )
-    parser.add_argument(
+    comparison_modes = parser.add_mutually_exclusive_group()
+    comparison_modes.add_argument(
         "--all-options",
         action="store_true",
         help="Run stage baseline plus SIFT and FAST, using facing-half matching",
     )
+    comparison_modes.add_argument(
+        "--mask-inset-sweep",
+        action="store_true",
+        help="Run full-resolution priority stitches with 10/25/50/100/200px mask insets",
+    )
     parser.add_argument(
         "--comparison-output-dir",
-        help="Folder for --all-options outputs and comparison_grid.png",
+        help="Folder for detector-comparison or mask-inset-sweep outputs and grids",
     )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--overwrite", action="store_true")
@@ -1133,6 +1385,26 @@ def main(argv=None) -> int:
         if args.project and args.section is None:
             parser.error("--section is required with --project")
         manifest, output = _paths_from_args(args)
+        if args.mask_inset_sweep:
+            if args.analysis_max_dimension:
+                print(
+                    "Ignoring --analysis-max-dimension/--preview-max-dimension: "
+                    "the mask-inset sweep always writes full-resolution analytical TIFFs.",
+                    file=sys.stderr,
+                )
+            if args.blend != "priority":
+                print(
+                    "The mask-inset sweep uses priority compositing regardless of --blend.",
+                    file=sys.stderr,
+                )
+            comparison_folder = (
+                Path(args.comparison_output_dir).resolve()
+                if args.comparison_output_dir
+                else output.parent / "mask_inset_sweep"
+            )
+            report = run_mask_inset_sweep(manifest, comparison_folder, args)
+            print(json.dumps(report, indent=2))
+            return 0 if report["status"] == "complete" else 1
         if args.all_options:
             if args.analysis_max_dimension:
                 print(
@@ -1168,6 +1440,9 @@ def main(argv=None) -> int:
             registration_min_matches=args.registration_min_matches,
             registration_inlier_threshold_px=args.registration_inlier_threshold_px,
             registration_max_correction_px=args.registration_max_correction_px,
+            mask_inset_px=args.mask_inset_px,
+            save_mask_qa=args.save_mask_qa,
+            mask_qa_folder=args.mask_qa_folder,
         )
         print(json.dumps(report, indent=2))
         if job_path:

@@ -30,6 +30,7 @@ from stitch_tiles import (
     create_legacy_folder_manifest,
     create_native_preview,
     run_all_options,
+    run_mask_inset_sweep,
     stitch_manifest,
 )
 from tiff_viewer import TiffImageSource, discover_tiffs
@@ -639,6 +640,60 @@ class StitchingTests(unittest.TestCase):
                         list(tifffile.imread(result["output_path"]).shape),
                         result["full_shape"],
                     )
+
+    def test_mask_inset_sweep_writes_five_full_resolution_stitches_and_tile_qa(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            tile_folder = folder / "tiles"
+            tile_folder.mkdir()
+            for index, value in enumerate((1000, 2000), start=1):
+                image = np.full((450, 450), value, dtype=np.uint16)
+                tifffile.imwrite(tile_folder / f"tile_{index}.tif", image)
+            manifest_path = folder / "generated_tile_manifest.json"
+            create_legacy_folder_manifest(
+                tile_folder,
+                manifest_path,
+                grid_cols=2,
+                overlap_x_percent=50.0,
+            )
+            arguments = SimpleNamespace(
+                overwrite=True,
+                display_preview_max_dimension=256,
+                registration="stage",
+                no_match_qa=True,
+                registration_scale=1.0,
+                registration_max_features=100,
+                registration_ratio=0.78,
+                registration_min_matches=3,
+                registration_inlier_threshold_px=2.0,
+                registration_max_correction_px=32.0,
+            )
+            summary = run_mask_inset_sweep(
+                manifest_path, folder / "mask_sweep", arguments
+            )
+
+            self.assertEqual(summary["status"], "complete")
+            self.assertEqual(summary["mask_insets_px"], [10, 25, 50, 100, 200])
+            self.assertEqual(len(summary["results"]), 5)
+            retained_fractions = []
+            for result in summary["results"]:
+                with self.subTest(inset=result["mask_inset_px"]):
+                    self.assertTrue(result["is_full_resolution"])
+                    self.assertEqual(result["output_shape"], result["full_shape"])
+                    report = json.loads(
+                        Path(result["report_path"]).read_text(encoding="utf-8")
+                    )
+                    qa_files = report["geometry_mask"]["qa_files"]
+                    self.assertEqual(len(qa_files), 2)
+                    self.assertTrue(all(Path(item["path"]).exists() for item in qa_files))
+                    retained_fractions.append(qa_files[0]["mask_valid_fraction"])
+            self.assertTrue(
+                all(
+                    first > second
+                    for first, second in zip(retained_fractions, retained_fractions[1:])
+                )
+            )
+            self.assertTrue(Path(summary["comparison_grid"]).exists())
 
 
 class TiffViewerTests(unittest.TestCase):
