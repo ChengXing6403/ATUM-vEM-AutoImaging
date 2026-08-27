@@ -1,8 +1,8 @@
 """Position-aware stitching for raw, equally rotated microscope tiles.
 
-Placement comes exclusively from ``tile_manifest.json``.  Feature detection is
-intentionally not used: the microscope stage coordinates are the registration
-source of truth, while a geometry-derived mask prevents rotated black filler
+Stage coordinates remain the bounded placement prior. Optional SIFT or FAST
+feature registration can refine translation inside expected, half-tile, or
+full-tile search regions, while geometry masks prevent rotated black filler
 from overwriting valid image data.
 """
 
@@ -20,6 +20,13 @@ import traceback
 
 import cv2
 import numpy as np
+
+from stitch_registration import (
+    OVERLAP_MODES,
+    REGISTRATION_MODES,
+    normalize_placements,
+    refine_placements,
+)
 
 try:
     import tifffile
@@ -202,7 +209,10 @@ def _geometry_mask(tile: dict, width: int, height: int, px_x: float, px_y: float
 def _blend_weight(mask: np.ndarray, blend: str) -> np.ndarray:
     if blend == "average":
         return (mask > 0).astype(np.float32)
-    distance = cv2.distanceTransform(mask, cv2.DIST_L2, 3)
+    # distanceTransform has no finite boundary when the valid mask fills the
+    # complete raster. A one-pixel zero border keeps feather weights finite.
+    padded = cv2.copyMakeBorder(mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+    distance = cv2.distanceTransform(padded, cv2.DIST_L2, 3)[1:-1, 1:-1]
     np.maximum(distance, 1.0, out=distance, where=mask > 0)
     return distance
 
@@ -459,6 +469,16 @@ def stitch_manifest(
     create_display_preview: bool = True,
     display_preview_path: str | Path | None = None,
     display_preview_max_dimension: int = 3000,
+    registration: str = "stage",
+    overlap_search: str = "expected",
+    save_match_qa: bool = True,
+    match_qa_folder: str | Path | None = None,
+    registration_scale: float = 0.35,
+    registration_max_features: int = 12000,
+    registration_ratio: float = 0.78,
+    registration_min_matches: int = 8,
+    registration_inlier_threshold_px: float = 5.0,
+    registration_max_correction_px: float = 512.0,
 ) -> dict:
     manifest_path = Path(manifest_path).resolve()
     output_path = Path(output_path).resolve()
@@ -466,16 +486,60 @@ def stitch_manifest(
         raise FileExistsError(f"Output already exists: {output_path}")
     if blend not in ("feather", "average"):
         raise ValueError("blend must be 'feather' or 'average'")
+    registration = str(registration).strip().lower()
+    overlap_search = str(overlap_search).strip().lower()
+    if registration not in REGISTRATION_MODES:
+        raise ValueError(f"registration must be one of {REGISTRATION_MODES}")
+    if overlap_search not in OVERLAP_MODES:
+        raise ValueError(f"overlap_search must be one of {OVERLAP_MODES}")
+    if registration != "stage":
+        if not 0.0 < float(registration_scale) <= 1.0:
+            raise ValueError("registration_scale must be greater than 0 and at most 1")
+        if int(registration_max_features) < 2:
+            raise ValueError("registration_max_features must be at least 2")
+        if not 0.0 < float(registration_ratio) < 1.0:
+            raise ValueError("registration_ratio must be between 0 and 1")
+        if int(registration_min_matches) < 3:
+            raise ValueError("registration_min_matches must be at least 3")
+        if float(registration_inlier_threshold_px) <= 0.0:
+            raise ValueError("registration_inlier_threshold_px must be positive")
+        if float(registration_max_correction_px) <= 0.0:
+            raise ValueError("registration_max_correction_px must be positive")
 
     manifest, loaded, facts = inspect_manifest(manifest_path)
-    full_placements, full_width, full_height = _placement(
+    nominal_placements, _, _ = _placement(
         loaded, facts["pixels_per_um_x"], facts["pixels_per_um_y"], 1.0
+    )
+    planned_match_qa_folder = (
+        Path(match_qa_folder).resolve()
+        if match_qa_folder is not None
+        else output_path.parent / f"{output_path.stem}_match_qa"
+    )
+    registration_pairs = []
+    if dry_run or registration == "stage":
+        refined_placements = nominal_placements
+    else:
+        refined_placements, registration_pairs = refine_placements(
+            nominal_placements,
+            detector=registration,
+            overlap_mode=overlap_search,
+            qa_folder=planned_match_qa_folder,
+            save_match_qa=save_match_qa,
+            registration_scale=registration_scale,
+            max_features=registration_max_features,
+            ratio=registration_ratio,
+            min_matches=registration_min_matches,
+            inlier_threshold_px=registration_inlier_threshold_px,
+            max_correction_px=registration_max_correction_px,
+        )
+    full_placements, full_width, full_height = normalize_placements(
+        refined_placements, 1.0
     )
     scale = 1.0
     if preview_max_dimension and max(full_width, full_height) > int(preview_max_dimension):
         scale = float(preview_max_dimension) / max(full_width, full_height)
-    placements, width, height = _placement(
-        loaded, facts["pixels_per_um_x"], facts["pixels_per_um_y"], scale
+    placements, width, height = normalize_placements(
+        refined_placements, scale
     )
     estimated_bytes = width * height * (4 * (facts["channels"] + 1))
     report = {
@@ -485,6 +549,27 @@ def stitch_manifest(
         "output_path": str(output_path),
         "created": _now(),
         "blend": blend,
+        "registration": {
+            "mode": registration,
+            "overlap_search": overlap_search,
+            "scale": float(registration_scale),
+            "max_features": int(registration_max_features),
+            "ratio": float(registration_ratio),
+            "min_matches": int(registration_min_matches),
+            "inlier_threshold_px": float(registration_inlier_threshold_px),
+            "max_correction_px": float(registration_max_correction_px),
+            "match_qa_enabled": bool(save_match_qa),
+            "match_qa_folder": (
+                str(planned_match_qa_folder)
+                if save_match_qa and registration != "stage"
+                else None
+            ),
+            "accepted_pairs": sum(
+                pair.get("status") == "accepted" for pair in registration_pairs
+            ),
+            "attempted_pairs": len(registration_pairs),
+            "pairs": registration_pairs,
+        },
         "preview_scale": scale,
         "full_shape": [full_height, full_width],
         "output_shape": [height, width],
@@ -497,9 +582,15 @@ def stitch_manifest(
                 "center_source": item["center_source"],
                 "center_um": [item["center_x_um"], item["center_y_um"]],
                 "canvas_xy": [item["x0"], item["y0"]],
+                "refined_full_resolution_canvas_xy": [
+                    full_placements[index]["x0"], full_placements[index]["y0"]
+                ],
+                "nominal_full_resolution_canvas_xy": [
+                    nominal_placements[index]["x0"], nominal_placements[index]["y0"]
+                ],
                 "shape": [item["target_h"], item["target_w"]],
             }
-            for item in placements
+            for index, item in enumerate(placements)
         ],
     }
     planned_preview_path = (
@@ -572,6 +663,239 @@ def stitch_manifest(
     return report
 
 
+def _natural_sort_key(path: Path):
+    import re
+
+    return [
+        int(part) if part.isdigit() else part.lower()
+        for part in re.split(r"(\d+)", path.name)
+    ]
+
+
+def discover_tile_images(folder: str | Path, tile_glob: str = "*") -> list[Path]:
+    """Find legacy tiles while excluding outputs produced by this stitcher."""
+    folder = Path(folder).resolve()
+    allowed = {".tif", ".tiff", ".png", ".jpg", ".jpeg", ".bmp"}
+    excluded_terms = ("stitched", "preview", "comparison_grid", "match_qa")
+    images = [
+        path
+        for path in folder.glob(str(tile_glob))
+        if path.is_file()
+        and path.suffix.lower() in allowed
+        and not any(term in path.stem.lower() for term in excluded_terms)
+    ]
+    images.sort(key=_natural_sort_key)
+    if not images:
+        raise FileNotFoundError(f"No legacy tile images found in {folder}")
+    return images
+
+
+def create_legacy_folder_manifest(
+    folder: str | Path,
+    manifest_path: str | Path,
+    *,
+    grid_cols: int | None = None,
+    grid_rows: int | None = None,
+    overlap_x_percent: float = 10.0,
+    overlap_y_percent: float = 10.0,
+    tile_order: str = "row-major",
+    rotation_deg: float = 0.0,
+    pixel_size_um: float = 1.0,
+    content_width_px: float | None = None,
+    content_height_px: float | None = None,
+    tile_glob: str = "*",
+) -> dict:
+    """Build reproducible nominal geometry for an older flat tile folder."""
+    folder = Path(folder).resolve()
+    manifest_path = Path(manifest_path).resolve()
+    paths = discover_tile_images(folder, tile_glob=tile_glob)
+    tile_count = len(paths)
+    if grid_cols is None and grid_rows is None:
+        grid_cols = tile_count
+        grid_rows = 1
+    elif grid_cols is None:
+        grid_rows = max(1, int(grid_rows))
+        grid_cols = int(math.ceil(tile_count / grid_rows))
+    elif grid_rows is None:
+        grid_cols = max(1, int(grid_cols))
+        grid_rows = int(math.ceil(tile_count / grid_cols))
+    grid_cols, grid_rows = max(1, int(grid_cols)), max(1, int(grid_rows))
+    if grid_cols * grid_rows < tile_count:
+        raise ValueError(
+            f"Grid {grid_cols}x{grid_rows} has fewer cells than {tile_count} tiles"
+        )
+    if tile_order not in ("row-major", "snake"):
+        raise ValueError("tile_order must be 'row-major' or 'snake'")
+    if not 0.0 <= float(overlap_x_percent) <= 100.0:
+        raise ValueError("overlap_x_percent must be in [0, 100]")
+    if not 0.0 <= float(overlap_y_percent) <= 100.0:
+        raise ValueError("overlap_y_percent must be in [0, 100]")
+    pixel_size_um = float(pixel_size_um)
+    if pixel_size_um <= 0:
+        raise ValueError("pixel_size_um must be positive")
+
+    first_shape, first_dtype, first_channels = _inspect_image(paths[0])
+    raw_height, raw_width = first_shape[:2]
+    content_width_px = float(content_width_px or raw_width)
+    content_height_px = float(content_height_px or raw_height)
+    tile_width_um = content_width_px * pixel_size_um
+    tile_height_um = content_height_px * pixel_size_um
+    step_x_um = tile_width_um * (1.0 - float(overlap_x_percent) / 100.0)
+    step_y_um = tile_height_um * (1.0 - float(overlap_y_percent) / 100.0)
+    theta = math.radians(float(rotation_deg))
+    cosine, sine = math.cos(theta), math.sin(theta)
+    tiles = []
+    for index, path in enumerate(paths):
+        shape, dtype, channels = _inspect_image(path)
+        if shape != first_shape or dtype != first_dtype or channels != first_channels:
+            raise ValueError(
+                "Legacy folder synthesis requires all tiles to have identical shape, dtype, "
+                f"and channels; {path.name} differs from {paths[0].name}"
+            )
+        row = index // grid_cols
+        ordered_col = index % grid_cols
+        col = grid_cols - 1 - ordered_col if tile_order == "snake" and row % 2 else ordered_col
+        local_x = col * step_x_um
+        local_y = -row * step_y_um
+        stage_x_um = local_x * cosine - local_y * sine
+        stage_y_um = local_x * sine + local_y * cosine
+        tiles.append(
+            {
+                "tile_index": index,
+                "row": row,
+                "col": col,
+                "tile_w_um": tile_width_um,
+                "tile_h_um": tile_height_um,
+                "tile_rot_deg": float(rotation_deg),
+                "stage_x_m": stage_x_um * 1e-6,
+                "stage_y_m": stage_y_um * 1e-6,
+                "image_path": str(path),
+                "saved": True,
+            }
+        )
+    manifest = {
+        "schema_version": 2,
+        "section_number": 0,
+        "status": "legacy_folder_import",
+        "generated": _now(),
+        "source_folder": str(folder),
+        "cols": grid_cols,
+        "rows": grid_rows,
+        "tile_count": tile_count,
+        "tile_order": tile_order,
+        "tile_glob": str(tile_glob),
+        "overlap_x_percent": float(overlap_x_percent),
+        "overlap_y_percent": float(overlap_y_percent),
+        "rotation_deg": float(rotation_deg),
+        "pixel_size_um": pixel_size_um,
+        "content_size_px": [content_width_px, content_height_px],
+        "tiles": tiles,
+    }
+    _atomic_json(manifest_path, manifest)
+    return manifest
+
+
+def _comparison_grid(items: list[dict], output_path: Path) -> None:
+    cell_width, cell_height = 600, 450
+    columns = 3
+    rows = max(1, int(math.ceil(len(items) / columns)))
+    canvas = np.zeros((rows * cell_height, columns * cell_width, 3), dtype=np.uint8)
+    for index, item in enumerate(items):
+        row, col = divmod(index, columns)
+        x0, y0 = col * cell_width, row * cell_height
+        preview = cv2.imread(str(item.get("preview_path", "")), cv2.IMREAD_COLOR)
+        label = item["label"]
+        if item.get("status") == "complete" and "attempted_pairs" in item:
+            label += (
+                f"  accepted {item.get('accepted_pairs', 0)}/"
+                f"{item.get('attempted_pairs', 0)}"
+            )
+        if preview is not None:
+            available_height = cell_height - 45
+            scale = min(
+                (cell_width - 10) / max(1, preview.shape[1]),
+                (available_height - 5) / max(1, preview.shape[0]),
+            )
+            resized = cv2.resize(
+                preview,
+                (max(1, int(preview.shape[1] * scale)), max(1, int(preview.shape[0] * scale))),
+                interpolation=cv2.INTER_AREA,
+            )
+            px = x0 + (cell_width - resized.shape[1]) // 2
+            py = y0 + 42 + (available_height - resized.shape[0]) // 2
+            canvas[py:py + resized.shape[0], px:px + resized.shape[1]] = resized
+        else:
+            label += " [FAILED]"
+        cv2.putText(
+            canvas, label, (x0 + 10, y0 + 29), cv2.FONT_HERSHEY_SIMPLEX,
+            0.72, (255, 255, 255), 2, cv2.LINE_AA,
+        )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if not cv2.imwrite(str(output_path), canvas):
+        raise IOError(f"Could not save comparison grid: {output_path}")
+
+
+def run_all_options(manifest_path: Path, output_folder: Path, args) -> dict:
+    """Run stage baseline plus SIFT/FAST across all overlap-search modes."""
+    output_folder.mkdir(parents=True, exist_ok=True)
+    configurations = [("stage", "expected")]
+    configurations.extend(
+        (detector, overlap)
+        for detector in ("sift", "fast")
+        for overlap in OVERLAP_MODES
+    )
+    results = []
+    for detector, overlap in configurations:
+        label = f"{detector}_{overlap}"
+        run_folder = output_folder / label
+        output = run_folder / f"{label}.tif"
+        try:
+            report = stitch_manifest(
+                manifest_path,
+                output,
+                preview_max_dimension=args.preview_max_dimension,
+                blend=args.blend,
+                overwrite=args.overwrite,
+                create_display_preview=True,
+                display_preview_max_dimension=args.display_preview_max_dimension,
+                registration=detector,
+                overlap_search=overlap,
+                save_match_qa=not args.no_match_qa,
+                match_qa_folder=run_folder / "match_qa",
+                registration_scale=args.registration_scale,
+                registration_max_features=args.registration_max_features,
+                registration_ratio=args.registration_ratio,
+                registration_min_matches=args.registration_min_matches,
+                registration_inlier_threshold_px=args.registration_inlier_threshold_px,
+                registration_max_correction_px=args.registration_max_correction_px,
+            )
+            results.append(
+                {
+                    "label": label,
+                    "status": "complete",
+                    "output_path": str(output),
+                    "preview_path": report.get("display_preview_path"),
+                    "report_path": str(output.with_suffix(".tif.json")),
+                    "accepted_pairs": report["registration"]["accepted_pairs"],
+                    "attempted_pairs": report["registration"]["attempted_pairs"],
+                }
+            )
+        except Exception as exc:
+            results.append({"label": label, "status": "failed", "error": str(exc)})
+    grid_path = output_folder / "comparison_grid.png"
+    _comparison_grid(results, grid_path)
+    summary = {
+        "status": "complete" if all(item["status"] == "complete" for item in results) else "partial",
+        "created": _now(),
+        "manifest_path": str(manifest_path),
+        "output_folder": str(output_folder),
+        "comparison_grid": str(grid_path),
+        "results": results,
+    }
+    _atomic_json(output_folder / "comparison_report.json", summary)
+    return summary
+
+
 def _paths_from_args(args) -> tuple[Path, Path]:
     if args.job:
         job_path = Path(args.job).resolve()
@@ -587,7 +911,33 @@ def _paths_from_args(args) -> tuple[Path, Path]:
     if args.tile_dir:
         folder = Path(args.tile_dir).resolve()
         manifest = Path(args.manifest).resolve() if args.manifest else folder / "tile_manifest.json"
-        output = Path(args.output).resolve() if args.output else folder / "stitched.tif"
+        if not manifest.exists():
+            generated_folder = (
+                Path(args.comparison_output_dir).resolve()
+                if args.comparison_output_dir
+                else folder / "stitch_results"
+            )
+            generated_folder.mkdir(parents=True, exist_ok=True)
+            manifest = generated_folder / "generated_tile_manifest.json"
+            create_legacy_folder_manifest(
+                folder,
+                manifest,
+                grid_cols=args.grid_cols,
+                grid_rows=args.grid_rows,
+                overlap_x_percent=args.overlap_x_percent,
+                overlap_y_percent=args.overlap_y_percent,
+                tile_order=args.tile_order,
+                rotation_deg=args.rotation_deg,
+                pixel_size_um=args.pixel_size_um,
+                content_width_px=args.content_width_px,
+                content_height_px=args.content_height_px,
+                tile_glob=args.tile_glob,
+            )
+        output = (
+            Path(args.output).resolve()
+            if args.output
+            else manifest.parent / "stitched.tif"
+        )
         return manifest, output
     if args.manifest:
         manifest = Path(args.manifest).resolve()
@@ -617,7 +967,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", help="Project root containing Aquired_ROI and stitched")
     parser.add_argument("--section", type=int, help="Section number used with --project")
-    parser.add_argument("--tile-dir", help="Section tile directory containing tile_manifest.json")
+    parser.add_argument(
+        "--tile-dir",
+        help="Tile folder; uses tile_manifest.json or synthesizes one for a legacy flat folder",
+    )
     parser.add_argument("--manifest", help="Explicit tile_manifest.json")
     parser.add_argument("--output", help="Output TIFF path")
     parser.add_argument("--job", help="Controller-created stitch job JSON")
@@ -638,6 +991,61 @@ def build_parser() -> argparse.ArgumentParser:
         help="Create only a native PNG preview from an existing analytical TIFF",
     )
     parser.add_argument("--blend", choices=("feather", "average"), default="feather")
+    parser.add_argument(
+        "--registration",
+        choices=REGISTRATION_MODES,
+        default="stage",
+        help="Placement mode: stage-only baseline, SIFT, or FAST keypoints with BRISK descriptors",
+    )
+    parser.add_argument(
+        "--overlap-search",
+        choices=OVERLAP_MODES,
+        default="expected",
+        help="Feature search area: nominal intersection, facing halves, or complete tiles",
+    )
+    parser.add_argument("--registration-scale", type=float, default=0.35)
+    parser.add_argument("--registration-max-features", type=int, default=12000)
+    parser.add_argument("--registration-ratio", type=float, default=0.78)
+    parser.add_argument("--registration-min-matches", type=int, default=8)
+    parser.add_argument("--registration-inlier-threshold-px", type=float, default=5.0)
+    parser.add_argument("--registration-max-correction-px", type=float, default=512.0)
+    parser.add_argument(
+        "--no-match-qa",
+        action="store_true",
+        help="Do not save per-pair accepted-match PNGs",
+    )
+    parser.add_argument("--match-qa-folder", help="Override per-pair match QA output folder")
+    parser.add_argument("--grid-cols", type=int, help="Legacy flat-folder grid columns")
+    parser.add_argument("--grid-rows", type=int, help="Legacy flat-folder grid rows")
+    parser.add_argument(
+        "--tile-glob",
+        default="*",
+        help="Filename glob used when synthesizing a legacy folder manifest",
+    )
+    parser.add_argument("--overlap-x-percent", type=float, default=10.0)
+    parser.add_argument("--overlap-y-percent", type=float, default=10.0)
+    parser.add_argument("--tile-order", choices=("row-major", "snake"), default="row-major")
+    parser.add_argument("--rotation-deg", type=float, default=0.0)
+    parser.add_argument("--pixel-size-um", type=float, default=1.0)
+    parser.add_argument(
+        "--content-width-px",
+        type=float,
+        help="Legacy tile content width before rotated black filler; defaults to raster width",
+    )
+    parser.add_argument(
+        "--content-height-px",
+        type=float,
+        help="Legacy tile content height before rotated black filler; defaults to raster height",
+    )
+    parser.add_argument(
+        "--all-options",
+        action="store_true",
+        help="Run stage baseline plus SIFT/FAST with expected/half/full searches",
+    )
+    parser.add_argument(
+        "--comparison-output-dir",
+        help="Folder for --all-options outputs and comparison_grid.png",
+    )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--overwrite", action="store_true")
     return parser
@@ -660,6 +1068,15 @@ def main(argv=None) -> int:
         if args.project and args.section is None:
             parser.error("--section is required with --project")
         manifest, output = _paths_from_args(args)
+        if args.all_options:
+            comparison_folder = (
+                Path(args.comparison_output_dir).resolve()
+                if args.comparison_output_dir
+                else output.parent / "stitch_comparison"
+            )
+            report = run_all_options(manifest, comparison_folder, args)
+            print(json.dumps(report, indent=2))
+            return 0 if report["status"] == "complete" else 1
         report = stitch_manifest(
             manifest,
             output,
@@ -669,6 +1086,16 @@ def main(argv=None) -> int:
             overwrite=args.overwrite,
             create_display_preview=not args.no_display_preview,
             display_preview_max_dimension=args.display_preview_max_dimension,
+            registration=args.registration,
+            overlap_search=args.overlap_search,
+            save_match_qa=not args.no_match_qa,
+            match_qa_folder=args.match_qa_folder,
+            registration_scale=args.registration_scale,
+            registration_max_features=args.registration_max_features,
+            registration_ratio=args.registration_ratio,
+            registration_min_matches=args.registration_min_matches,
+            registration_inlier_threshold_px=args.registration_inlier_threshold_px,
+            registration_max_correction_px=args.registration_max_correction_px,
         )
         print(json.dumps(report, indent=2))
         if job_path:

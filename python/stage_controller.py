@@ -555,6 +555,15 @@ def load_params_from_ui_format(params_path):
         "stitch_in_background": True,
         "stitch_blend": "feather",
         "stitch_preview_max_dimension": 3000,
+        "stitch_registration": "stage",
+        "stitch_overlap_search": "expected",
+        "stitch_match_qa": True,
+        "stitch_registration_scale": 0.35,
+        "stitch_registration_max_features": 12000,
+        "stitch_registration_ratio": 0.78,
+        "stitch_registration_min_matches": 8,
+        "stitch_registration_inlier_threshold_px": 5.0,
+        "stitch_registration_max_correction_px": 512.0,
         "remove_scale_shear": False,
         "translation_rotation_only": False,
         "matching_mode": "roi_template",
@@ -2321,6 +2330,29 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
         "stitch_preview_max_dimension": int(
             UI_PARAMS.get("stitch_preview_max_dimension", 3000)
         ),
+        "stitch_registration": str(UI_PARAMS.get("stitch_registration", "stage")),
+        "stitch_overlap_search": str(
+            UI_PARAMS.get("stitch_overlap_search", "expected")
+        ),
+        "stitch_match_qa": bool(UI_PARAMS.get("stitch_match_qa", True)),
+        "stitch_registration_scale": float(
+            UI_PARAMS.get("stitch_registration_scale", 0.35)
+        ),
+        "stitch_registration_max_features": int(
+            UI_PARAMS.get("stitch_registration_max_features", 12000)
+        ),
+        "stitch_registration_ratio": float(
+            UI_PARAMS.get("stitch_registration_ratio", 0.78)
+        ),
+        "stitch_registration_min_matches": int(
+            UI_PARAMS.get("stitch_registration_min_matches", 8)
+        ),
+        "stitch_registration_inlier_threshold_px": float(
+            UI_PARAMS.get("stitch_registration_inlier_threshold_px", 5.0)
+        ),
+        "stitch_registration_max_correction_px": float(
+            UI_PARAMS.get("stitch_registration_max_correction_px", 512.0)
+        ),
         "base_stage_x_m": float(base_x_m),
         "base_stage_y_m": float(base_y_m),
         "acquisition_rotation_deg": requested_angles[0] if requested_angles else 0.0,
@@ -3455,6 +3487,29 @@ def prepare_overview_section(image, section_number, overview_folder, output_fold
             "stitch_preview_max_dimension": int(
                 UI_PARAMS.get("stitch_preview_max_dimension", 3000)
             ),
+            "stitch_registration": str(UI_PARAMS.get("stitch_registration", "stage")),
+            "stitch_overlap_search": str(
+                UI_PARAMS.get("stitch_overlap_search", "expected")
+            ),
+            "stitch_match_qa": bool(UI_PARAMS.get("stitch_match_qa", True)),
+            "stitch_registration_scale": float(
+                UI_PARAMS.get("stitch_registration_scale", 0.35)
+            ),
+            "stitch_registration_max_features": int(
+                UI_PARAMS.get("stitch_registration_max_features", 12000)
+            ),
+            "stitch_registration_ratio": float(
+                UI_PARAMS.get("stitch_registration_ratio", 0.78)
+            ),
+            "stitch_registration_min_matches": int(
+                UI_PARAMS.get("stitch_registration_min_matches", 8)
+            ),
+            "stitch_registration_inlier_threshold_px": float(
+                UI_PARAMS.get("stitch_registration_inlier_threshold_px", 5.0)
+            ),
+            "stitch_registration_max_correction_px": float(
+                UI_PARAMS.get("stitch_registration_max_correction_px", 512.0)
+            ),
         },
         "prepared_at": datetime.now().isoformat(),
     }
@@ -3768,6 +3823,23 @@ def persist_tile_manifest(state, logger=None):
                     "preview_max_dimension": state.get(
                         "stitch_preview_max_dimension", 3000
                     ),
+                    "registration": state.get("stitch_registration", "stage"),
+                    "overlap_search": state.get("stitch_overlap_search", "expected"),
+                    "match_qa": bool(state.get("stitch_match_qa", True)),
+                    "registration_scale": state.get("stitch_registration_scale", 0.35),
+                    "registration_max_features": state.get(
+                        "stitch_registration_max_features", 12000
+                    ),
+                    "registration_ratio": state.get("stitch_registration_ratio", 0.78),
+                    "registration_min_matches": state.get(
+                        "stitch_registration_min_matches", 8
+                    ),
+                    "registration_inlier_threshold_px": state.get(
+                        "stitch_registration_inlier_threshold_px", 5.0
+                    ),
+                    "registration_max_correction_px": state.get(
+                        "stitch_registration_max_correction_px", 512.0
+                    ),
                 },
                 "tiles": state.get("tiles", [])
             })
@@ -3879,6 +3951,54 @@ def write_tile_contact_sheet(state, aq_output_folder, logger):
                 )
             ),
             blend=str(state.get("stitch_blend", UI_PARAMS.get("stitch_blend", "feather"))),
+            registration=str(
+                state.get("stitch_registration", UI_PARAMS.get("stitch_registration", "stage"))
+            ),
+            overlap_search=str(
+                state.get(
+                    "stitch_overlap_search",
+                    UI_PARAMS.get("stitch_overlap_search", "expected"),
+                )
+            ),
+            save_match_qa=bool(
+                state.get("stitch_match_qa", UI_PARAMS.get("stitch_match_qa", True))
+            ),
+            registration_scale=float(
+                state.get(
+                    "stitch_registration_scale",
+                    UI_PARAMS.get("stitch_registration_scale", 0.35),
+                )
+            ),
+            registration_max_features=int(
+                state.get(
+                    "stitch_registration_max_features",
+                    UI_PARAMS.get("stitch_registration_max_features", 12000),
+                )
+            ),
+            registration_ratio=float(
+                state.get(
+                    "stitch_registration_ratio",
+                    UI_PARAMS.get("stitch_registration_ratio", 0.78),
+                )
+            ),
+            registration_min_matches=int(
+                state.get(
+                    "stitch_registration_min_matches",
+                    UI_PARAMS.get("stitch_registration_min_matches", 8),
+                )
+            ),
+            registration_inlier_threshold_px=float(
+                state.get(
+                    "stitch_registration_inlier_threshold_px",
+                    UI_PARAMS.get("stitch_registration_inlier_threshold_px", 5.0),
+                )
+            ),
+            registration_max_correction_px=float(
+                state.get(
+                    "stitch_registration_max_correction_px",
+                    UI_PARAMS.get("stitch_registration_max_correction_px", 512.0),
+                )
+            ),
             overwrite=True,
         )
         state["contact_sheet_path"] = preview_path
@@ -3894,6 +4014,25 @@ def write_tile_contact_sheet(state, aq_output_folder, logger):
             return None
         if not persist_tile_manifest(state, logger):
             return None
+        registration_report = report.get("registration", {})
+        logger.log(
+            "Tile stitch registration: "
+            f"mode={registration_report.get('mode')}, "
+            f"overlap_search={registration_report.get('overlap_search')}, "
+            f"accepted_pairs={registration_report.get('accepted_pairs')}/"
+            f"{registration_report.get('attempted_pairs')}, "
+            f"match_qa_folder={registration_report.get('match_qa_folder')}.",
+            level="INFO",
+        )
+        for pair in registration_report.get("pairs", []):
+            logger.log(
+                f"Tile registration pair reference={pair.get('reference_tile_index')}, "
+                f"moving={pair.get('moving_tile_index')}, status={pair.get('status')}, "
+                f"reason={pair.get('reason')}, accepted_matches="
+                f"{pair.get('accepted_matches', 0)}, correction_px="
+                f"{pair.get('correction_px')}, qa={pair.get('qa_path')}.",
+                level="INFO" if pair.get("status") == "accepted" else "WARN",
+            )
         logger.log(
             f"Saved geometry-aware dtype-preserving QA tile mosaic: {preview_path}; "
             f"shape={report.get('output_shape')}, scale={report.get('preview_scale')}, "
@@ -3957,13 +4096,60 @@ def enqueue_full_stitch(state, logger):
             )
         ),
         "blend": str(state.get("stitch_blend", UI_PARAMS.get("stitch_blend", "feather"))),
+        "registration": str(
+            state.get("stitch_registration", UI_PARAMS.get("stitch_registration", "stage"))
+        ),
+        "overlap_search": str(
+            state.get(
+                "stitch_overlap_search", UI_PARAMS.get("stitch_overlap_search", "expected")
+            )
+        ),
+        "match_qa": bool(
+            state.get("stitch_match_qa", UI_PARAMS.get("stitch_match_qa", True))
+        ),
+        "registration_scale": float(
+            state.get(
+                "stitch_registration_scale", UI_PARAMS.get("stitch_registration_scale", 0.35)
+            )
+        ),
+        "registration_max_features": int(
+            state.get(
+                "stitch_registration_max_features",
+                UI_PARAMS.get("stitch_registration_max_features", 12000),
+            )
+        ),
+        "registration_ratio": float(
+            state.get(
+                "stitch_registration_ratio", UI_PARAMS.get("stitch_registration_ratio", 0.78)
+            )
+        ),
+        "registration_min_matches": int(
+            state.get(
+                "stitch_registration_min_matches",
+                UI_PARAMS.get("stitch_registration_min_matches", 8),
+            )
+        ),
+        "registration_inlier_threshold_px": float(
+            state.get(
+                "stitch_registration_inlier_threshold_px",
+                UI_PARAMS.get("stitch_registration_inlier_threshold_px", 5.0),
+            )
+        ),
+        "registration_max_correction_px": float(
+            state.get(
+                "stitch_registration_max_correction_px",
+                UI_PARAMS.get("stitch_registration_max_correction_px", 512.0),
+            )
+        ),
         "created": datetime.now().isoformat(),
     }
     write_json_atomic(str(job_path), job)
     logger.log(
         f"Queued full-resolution stitch: section={section_number}, job={job_path}, "
         f"manifest={manifest_path}, analytical_output={output_path}, "
-        f"display_only_preview={display_preview_path}.",
+        f"display_only_preview={display_preview_path}, "
+        f"registration={job['registration']}, overlap_search={job['overlap_search']}, "
+        f"match_qa={job['match_qa']}.",
         level="INFO",
     )
     append_acquisition_event(
@@ -3983,6 +4169,68 @@ def enqueue_full_stitch(state, logger):
         str(job_path),
         "--blend",
         str(state.get("stitch_blend", UI_PARAMS.get("stitch_blend", "feather"))),
+        "--registration",
+        str(state.get("stitch_registration", UI_PARAMS.get("stitch_registration", "stage"))),
+        "--overlap-search",
+        str(
+            state.get(
+                "stitch_overlap_search", UI_PARAMS.get("stitch_overlap_search", "expected")
+            )
+        ),
+        "--registration-scale",
+        str(
+            float(
+                state.get(
+                    "stitch_registration_scale",
+                    UI_PARAMS.get("stitch_registration_scale", 0.35),
+                )
+            )
+        ),
+        "--registration-max-features",
+        str(
+            int(
+                state.get(
+                    "stitch_registration_max_features",
+                    UI_PARAMS.get("stitch_registration_max_features", 12000),
+                )
+            )
+        ),
+        "--registration-ratio",
+        str(
+            float(
+                state.get(
+                    "stitch_registration_ratio",
+                    UI_PARAMS.get("stitch_registration_ratio", 0.78),
+                )
+            )
+        ),
+        "--registration-min-matches",
+        str(
+            int(
+                state.get(
+                    "stitch_registration_min_matches",
+                    UI_PARAMS.get("stitch_registration_min_matches", 8),
+                )
+            )
+        ),
+        "--registration-inlier-threshold-px",
+        str(
+            float(
+                state.get(
+                    "stitch_registration_inlier_threshold_px",
+                    UI_PARAMS.get("stitch_registration_inlier_threshold_px", 5.0),
+                )
+            )
+        ),
+        "--registration-max-correction-px",
+        str(
+            float(
+                state.get(
+                    "stitch_registration_max_correction_px",
+                    UI_PARAMS.get("stitch_registration_max_correction_px", 512.0),
+                )
+            )
+        ),
         "--display-preview-max-dimension",
         str(
             int(
@@ -3994,6 +4242,8 @@ def enqueue_full_stitch(state, logger):
         ),
         "--overwrite",
     ]
+    if not bool(state.get("stitch_match_qa", UI_PARAMS.get("stitch_match_qa", True))):
+        command.append("--no-match-qa")
     stitch_log_path = ACTIVE_PROJECT.logs / f"stitch_section_{section_number:05d}.log"
     try:
         log_stream = open(stitch_log_path, "a", encoding="utf-8")
@@ -4458,6 +4708,19 @@ def main():
         f"{'enabled' if af_policy == 'legacy_tile_local' else 'disabled'}; "
         f"AutoStig cadence={STIG_EVERY_N} completed sections.",
         level="INFO",
+        )
+    logger.log(
+        "Stitch settings: "
+        f"registration={params.get('stitch_registration', 'stage')}, "
+        f"overlap_search={params.get('stitch_overlap_search', 'expected')}, "
+        f"blend={params.get('stitch_blend', 'feather')}, "
+        f"match_qa={bool(params.get('stitch_match_qa', True))}, "
+        f"registration_scale={float(params.get('stitch_registration_scale', 0.35)):.3f}, "
+        f"max_features={int(params.get('stitch_registration_max_features', 12000))}, "
+        f"min_matches={int(params.get('stitch_registration_min_matches', 8))}, "
+        f"max_correction_px="
+        f"{float(params.get('stitch_registration_max_correction_px', 512.0)):.2f}.",
+        level="INFO",
     )
     logger.log(
         f"Mosaic settings: columns={int(params.get('mosaic_split_x', DEFAULT_MOSAIC_SPLIT_X)) + 1}, "
@@ -4570,6 +4833,15 @@ def main():
                     "stitch_in_background",
                     "stitch_blend",
                     "stitch_preview_max_dimension",
+                    "stitch_registration",
+                    "stitch_overlap_search",
+                    "stitch_match_qa",
+                    "stitch_registration_scale",
+                    "stitch_registration_max_features",
+                    "stitch_registration_ratio",
+                    "stitch_registration_min_matches",
+                    "stitch_registration_inlier_threshold_px",
+                    "stitch_registration_max_correction_px",
                 ):
                     if setting_name in snapshot:
                         UI_PARAMS[setting_name] = snapshot[setting_name]

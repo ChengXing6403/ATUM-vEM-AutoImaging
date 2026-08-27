@@ -25,7 +25,11 @@ from project_management import (
     rollback_from_section,
     write_section_manifest,
 )
-from stitch_tiles import create_native_preview, stitch_manifest
+from stitch_tiles import (
+    create_legacy_folder_manifest,
+    create_native_preview,
+    stitch_manifest,
+)
 
 
 class ExternalAutofocusTests(unittest.TestCase):
@@ -415,6 +419,117 @@ class StitchingTests(unittest.TestCase):
             self.assertEqual(manual_report["source_storage"]["dtype"], "uint16")
             self.assertTrue(manual_preview.exists())
             self.assertTrue(output.with_suffix(".tif.json").exists())
+
+            fallback_output = folder / "featureless_sift_fallback.tif"
+            fallback_report = stitch_manifest(
+                manifest_path,
+                fallback_output,
+                overwrite=True,
+                registration="sift",
+                overlap_search="full",
+            )
+            self.assertEqual(fallback_report["registration"]["accepted_pairs"], 0)
+            self.assertEqual(fallback_report["registration"]["attempted_pairs"], 1)
+            self.assertEqual(
+                fallback_report["registration"]["pairs"][0]["status"], "rejected"
+            )
+            self.assertTrue(fallback_output.exists())
+            self.assertTrue(
+                Path(fallback_report["registration"]["pairs"][0]["qa_path"]).exists()
+            )
+
+    def test_sift_and_fast_refine_translation_and_save_accepted_match_qa(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            rng = np.random.default_rng(7)
+            source = np.zeros((240, 420), dtype=np.uint8)
+            for _ in range(300):
+                center = (int(rng.integers(5, 415)), int(rng.integers(5, 235)))
+                cv2.circle(
+                    source,
+                    center,
+                    int(rng.integers(1, 5)),
+                    int(rng.integers(50, 255)),
+                    -1,
+                )
+            cv2.putText(
+                source, "BIOLOGY", (75, 135), cv2.FONT_HERSHEY_SIMPLEX, 1.4, 255, 3
+            )
+            first = (source[:, :240].astype(np.uint16) * 257)
+            second = (source[:, 160:400].astype(np.uint16) * 257)
+            first_path, second_path = folder / "tile_001.tif", folder / "tile_002.tif"
+            tifffile.imwrite(first_path, first)
+            tifffile.imwrite(second_path, second)
+            manifest = {
+                "schema_version": 2,
+                "section_number": 9,
+                "tiles": [
+                    {
+                        "tile_index": 0, "row": 0, "col": 0,
+                        "tile_w_um": 240.0, "tile_h_um": 240.0,
+                        "tile_rot_deg": 0.0, "stage_x_m": 0.0, "stage_y_m": 0.0,
+                        "image_path": str(first_path), "saved": True,
+                    },
+                    {
+                        "tile_index": 1, "row": 0, "col": 1,
+                        "tile_w_um": 240.0, "tile_h_um": 240.0,
+                        "tile_rot_deg": 0.0, "stage_x_m": 170e-6, "stage_y_m": 0.0,
+                        "image_path": str(second_path), "saved": True,
+                    },
+                ],
+            }
+            manifest_path = folder / "tile_manifest.json"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+            for detector in ("sift", "fast"):
+                with self.subTest(detector=detector):
+                    output = folder / f"stitched_{detector}.tif"
+                    report = stitch_manifest(
+                        manifest_path,
+                        output,
+                        overwrite=True,
+                        registration=detector,
+                        overlap_search="expected",
+                        registration_scale=0.6,
+                        registration_min_matches=6,
+                        registration_max_correction_px=30.0,
+                    )
+                    registration = report["registration"]
+                    self.assertEqual(registration["accepted_pairs"], 1)
+                    measured = registration["pairs"][0]["measured_delta_px"]
+                    self.assertAlmostEqual(measured[0], 160.0, delta=1.5)
+                    self.assertAlmostEqual(measured[1], 0.0, delta=1.5)
+                    self.assertTrue(Path(registration["pairs"][0]["qa_path"]).exists())
+                    self.assertAlmostEqual(report["full_shape"][1], 400, delta=1)
+                    self.assertEqual(tifffile.imread(output).dtype, np.uint16)
+
+    def test_legacy_folder_manifest_uses_numeric_order_and_overlap_grid(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            for name, value in (("tile_10.tif", 10), ("tile_2.tif", 2), ("tile_1.tif", 1)):
+                tifffile.imwrite(folder / name, np.full((80, 100), value, dtype=np.uint16))
+            manifest_path = folder / "results" / "generated_tile_manifest.json"
+            manifest = create_legacy_folder_manifest(
+                folder,
+                manifest_path,
+                grid_cols=2,
+                overlap_x_percent=50.0,
+                overlap_y_percent=25.0,
+            )
+            names = [Path(tile["image_path"]).name for tile in manifest["tiles"]]
+            self.assertEqual(names, ["tile_1.tif", "tile_2.tif", "tile_10.tif"])
+            self.assertAlmostEqual(manifest["tiles"][1]["stage_x_m"], 50e-6)
+            self.assertAlmostEqual(manifest["tiles"][2]["stage_y_m"], -60e-6)
+            self.assertTrue(manifest_path.exists())
+            full_overlap_manifest = create_legacy_folder_manifest(
+                folder,
+                folder / "results" / "full_overlap_manifest.json",
+                grid_cols=3,
+                overlap_x_percent=100.0,
+            )
+            self.assertEqual(
+                {tile["stage_x_m"] for tile in full_overlap_manifest["tiles"]}, {0.0}
+            )
 
 
 class ProtocolOutputTests(unittest.TestCase):

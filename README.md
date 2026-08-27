@@ -102,13 +102,25 @@ the active section.
 
 ## Position-aware stitching
 
-`python/stitch_tiles.py` places tiles from `tile_manifest.json` stage coordinates. It does not run
-feature matching or search for overlap. A geometry-derived validity mask excludes rotated black
-filler, and overlap can use feathered or average blending. TIFF dtype is preserved, including
-16-bit data, and full outputs use BigTIFF/memory-mapped processing. Tiles are inspected from their
-headers and streamed one at a time instead of all being retained in memory. The QA preview is produced
-synchronously after the last tile; the full-resolution stitch can run in a separate background
-Python process.
+`python/stitch_tiles.py` always starts from `tile_manifest.json` stage coordinates. `stage` keeps
+those placements unchanged; `sift` and `fast` optionally refine translation around that prior.
+`fast` means FAST keypoint detection with BRISK binary descriptors. Registration never changes tile
+angle, scale, or shear, and candidate translations beyond the configured maximum stage correction
+are rejected. If a feature pair cannot be accepted, that tile falls back to its nominal stage
+placement instead of aborting the stitch.
+
+Feature search can use `expected` (the nominal intersection plus a margin), `half` (the two facing
+half-tiles), or `full` (both complete tiles). Expected is fastest and least ambiguous; full is the
+slowest but is useful when the nominal overlap is unreliable. Descriptor counts are capped. For
+every tile after the first, a PNG in `<output_stem>_match_qa/` shows only the accepted inlier
+matches, feature/match counts, nominal displacement, and measured displacement. Rejected attempts
+also produce a labeled QA PNG with no accepted green match lines.
+
+A geometry-derived validity mask excludes rotated black filler, and overlap blending can use
+`feather` or `average`. TIFF dtype is preserved, including 16-bit data, and full outputs use
+BigTIFF/memory-mapped processing. Tiles are inspected from their headers and streamed one pair at a
+time instead of all being retained in memory. The QA preview is produced synchronously after the
+last tile; the full-resolution stitch can run in a separate background Python process.
 
 The stitched TIFF is the analytical source of truth. It preserves the source dtype (including all
 16 bits of a `uint16` acquisition), is written uncompressed, and uses BigTIFF so outputs larger than
@@ -132,6 +144,14 @@ python python\stitch_tiles.py --project "C:\path\to\project" --section 100 --ove
 # Stitch a tile directory directly during testing.
 python python\stitch_tiles.py --tile-dir "C:\path\to\Aquired_ROI\section_00100" --overwrite
 
+# SIFT refinement using the nominal overlap; saves accepted-match QA by default.
+python python\stitch_tiles.py --tile-dir "C:\path\to\section_00100" `
+  --registration sift --overlap-search expected --overwrite
+
+# FAST refinement using the two facing half-tiles.
+python python\stitch_tiles.py --tile-dir "C:\path\to\section_00100" `
+  --registration fast --overlap-search half --overwrite
+
 # Inspect placement and memory estimates without writing an image.
 python python\stitch_tiles.py --manifest "C:\path\to\tile_manifest.json" --dry-run
 
@@ -139,7 +159,43 @@ python python\stitch_tiles.py --manifest "C:\path\to\tile_manifest.json" --dry-r
 python python\stitch_tiles.py --preview-from-tiff "C:\path\to\section_00100.tif"
 ```
 
-The monitor has `Stitch Selected Section` and `Create Preview From Existing Stitch`. Its stitched
+### Older flat tile folders and comparison runs
+
+When `--tile-dir` has no `tile_manifest.json`, the CLI numerically sorts the image filenames and
+creates `generated_tile_manifest.json`. Supply the old acquisition grid and nominal tile overlap:
+
+`--overlap-x-percent` and `--overlap-y-percent` accept 0 through 100: use `50` for half overlap or
+`100` when consecutive images have the same nominal footprint. These percentages define nominal
+placement; `--overlap-search expected|half|full` separately defines how much image area feature
+registration examines.
+
+```powershell
+# One selected configuration for an old 4-column snake-order folder.
+python python\stitch_tiles.py --tile-dir "C:\old_project\section_100_tiles" `
+  --tile-glob "tile_*.tif" --grid-cols 4 --tile-order snake `
+  --overlap-x-percent 10 --overlap-y-percent 10 `
+  --registration fast --overlap-search full `
+  --comparison-output-dir "C:\old_project\section_100_stitch_test" --overwrite
+
+# Test the stage baseline and every SIFT/FAST x expected/half/full combination.
+python python\stitch_tiles.py --tile-dir "C:\old_project\section_100_tiles" `
+  --tile-glob "tile_*.tif" --grid-cols 4 --tile-order snake `
+  --overlap-x-percent 10 --overlap-y-percent 10 `
+  --all-options --preview-max-dimension 3000 `
+  --comparison-output-dir "C:\old_project\section_100_all_options" --overwrite
+```
+
+`--all-options` saves seven configurations: the stage-only baseline and six feature combinations.
+Each configuration has a TIFF, native PNG preview, JSON report, and per-pair match QA PNGs. The root
+folder contains `comparison_grid.png` and `comparison_report.json`. Supplying
+`--preview-max-dimension 3000` makes these comparison TIFFs downsampled test products; omit it only
+when seven full-resolution analytical outputs and their storage cost are intentional. For rotated
+legacy rasters with black filler, also supply `--rotation-deg`, `--content-width-px`, and
+`--content-height-px` so the generated masks describe the pre-rotation content rectangle.
+
+The monitor exposes stage/SIFT/FAST registration, expected/half/full feature search, matching
+thresholds, and accepted-match QA. It also has `Stitch Selected Section` and
+`Create Preview From Existing Stitch`. Its stitched
 and acquired views prefer the PNG companion when one exists. Stitch reports are saved beside the
 TIFF as `.tif.json`, while automatic job records move from `stitch_jobs/pending` to `completed` or
 `failed`.
