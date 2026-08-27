@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import cv2
@@ -28,6 +29,7 @@ from project_management import (
 from stitch_tiles import (
     create_legacy_folder_manifest,
     create_native_preview,
+    run_all_options,
     stitch_manifest,
 )
 from tiff_viewer import TiffImageSource, discover_tiffs
@@ -531,6 +533,54 @@ class StitchingTests(unittest.TestCase):
             self.assertEqual(
                 {tile["stage_x_m"] for tile in full_overlap_manifest["tiles"]}, {0.0}
             )
+
+    def test_all_options_always_writes_full_resolution_analysis_tiffs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            tile_folder = folder / "tiles"
+            tile_folder.mkdir()
+            tifffile.imwrite(
+                tile_folder / "tile_1.tif",
+                np.full((24, 48), 1000, dtype=np.uint16),
+            )
+            tifffile.imwrite(
+                tile_folder / "tile_2.tif",
+                np.full((24, 48), 2000, dtype=np.uint16),
+            )
+            manifest_path = folder / "generated_tile_manifest.json"
+            create_legacy_folder_manifest(
+                tile_folder,
+                manifest_path,
+                grid_cols=2,
+                overlap_x_percent=50.0,
+            )
+            arguments = SimpleNamespace(
+                # This old/misleading limit must not shrink comparison TIFFs.
+                analysis_max_dimension=20,
+                blend="average",
+                overwrite=True,
+                display_preview_max_dimension=64,
+                no_match_qa=True,
+                registration_scale=1.0,
+                registration_max_features=100,
+                registration_ratio=0.78,
+                registration_min_matches=3,
+                registration_inlier_threshold_px=2.0,
+                registration_max_correction_px=32.0,
+            )
+            summary = run_all_options(manifest_path, folder / "comparison", arguments)
+
+            self.assertEqual(summary["status"], "complete")
+            self.assertEqual(summary["analytical_outputs"], "full_resolution")
+            self.assertEqual(len(summary["results"]), 7)
+            for result in summary["results"]:
+                with self.subTest(configuration=result["label"]):
+                    self.assertTrue(result["is_full_resolution"])
+                    self.assertEqual(result["output_shape"], result["full_shape"])
+                    self.assertEqual(
+                        list(tifffile.imread(result["output_path"]).shape),
+                        result["full_shape"],
+                    )
 
 
 class TiffViewerTests(unittest.TestCase):

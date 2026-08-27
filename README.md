@@ -207,17 +207,17 @@ python python\stitch_tiles.py --tile-dir "C:\old_project\section_100_tiles" `
 python python\stitch_tiles.py --tile-dir "C:\old_project\section_100_tiles" `
   --tile-glob "tile_*.tif" --grid-cols 4 --tile-order snake `
   --overlap-x-percent 10 --overlap-y-percent 10 `
-  --all-options --preview-max-dimension 3000 `
+  --all-options --display-preview-max-dimension 3000 `
   --comparison-output-dir "C:\old_project\section_100_all_options" --overwrite
 ```
 
 `--all-options` saves seven configurations: the stage-only baseline and six feature combinations.
 Each configuration has a TIFF, native PNG preview, JSON report, and per-pair match QA PNGs. The root
-folder contains `comparison_grid.png` and `comparison_report.json`. Supplying
-`--preview-max-dimension 3000` makes these comparison TIFFs downsampled test products; omit it only
-when seven full-resolution analytical outputs and their storage cost are intentional. For rotated
-legacy rasters with black filler, also supply `--rotation-deg`, `--content-width-px`, and
-`--content-height-px` so the generated masks describe the pre-rotation content rectangle.
+folder contains `comparison_grid.png` and `comparison_report.json`. All seven analytical TIFFs are
+always written at full resolution; `--display-preview-max-dimension` limits only their display-only
+PNG companions. For rotated legacy rasters with black filler, also supply `--rotation-deg`,
+`--content-width-px`, and `--content-height-px` so the generated masks describe the pre-rotation
+content rectangle.
 
 The monitor exposes stage/SIFT/FAST registration, expected/half/full feature search, matching
 thresholds, and accepted-match QA. It also has `Stitch Selected Section` and

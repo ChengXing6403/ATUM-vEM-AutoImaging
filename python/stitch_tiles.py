@@ -15,6 +15,7 @@ import math
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import traceback
 
@@ -570,7 +571,11 @@ def stitch_manifest(
             "attempted_pairs": len(registration_pairs),
             "pairs": registration_pairs,
         },
+        # preview_scale is retained for compatibility with older reports. It
+        # describes analytical TIFF scaling, not the separate PNG preview.
         "preview_scale": scale,
+        "analysis_scale": scale,
+        "is_full_resolution": bool(math.isclose(scale, 1.0)),
         "full_shape": [full_height, full_width],
         "output_shape": [height, width],
         "estimated_working_bytes": estimated_bytes,
@@ -853,7 +858,9 @@ def run_all_options(manifest_path: Path, output_folder: Path, args) -> dict:
             report = stitch_manifest(
                 manifest_path,
                 output,
-                preview_max_dimension=args.preview_max_dimension,
+                # Comparison TIFFs are analytical outputs. Never downsample
+                # them merely to make their display previews smaller.
+                preview_max_dimension=None,
                 blend=args.blend,
                 overwrite=args.overwrite,
                 create_display_preview=True,
@@ -869,6 +876,11 @@ def run_all_options(manifest_path: Path, output_folder: Path, args) -> dict:
                 registration_inlier_threshold_px=args.registration_inlier_threshold_px,
                 registration_max_correction_px=args.registration_max_correction_px,
             )
+            if report["output_shape"] != report["full_shape"]:
+                raise RuntimeError(
+                    f"Comparison output was not full resolution: "
+                    f"{report['output_shape']} != {report['full_shape']}"
+                )
             results.append(
                 {
                     "label": label,
@@ -878,6 +890,9 @@ def run_all_options(manifest_path: Path, output_folder: Path, args) -> dict:
                     "report_path": str(output.with_suffix(".tif.json")),
                     "accepted_pairs": report["registration"]["accepted_pairs"],
                     "attempted_pairs": report["registration"]["attempted_pairs"],
+                    "full_shape": report["full_shape"],
+                    "output_shape": report["output_shape"],
+                    "is_full_resolution": report["is_full_resolution"],
                 }
             )
         except Exception as exc:
@@ -889,6 +904,7 @@ def run_all_options(manifest_path: Path, output_folder: Path, args) -> dict:
         "created": _now(),
         "manifest_path": str(manifest_path),
         "output_folder": str(output_folder),
+        "analytical_outputs": "full_resolution",
         "comparison_grid": str(grid_path),
         "results": results,
     }
@@ -974,7 +990,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--manifest", help="Explicit tile_manifest.json")
     parser.add_argument("--output", help="Output TIFF path")
     parser.add_argument("--job", help="Controller-created stitch job JSON")
-    parser.add_argument("--preview-max-dimension", type=int, default=None)
+    parser.add_argument(
+        "--analysis-max-dimension",
+        "--preview-max-dimension",
+        dest="analysis_max_dimension",
+        type=int,
+        default=None,
+        help=(
+            "Optional maximum dimension for a single analytical TIFF (downsamples data); "
+            "ignored by --all-options, whose TIFFs are always full resolution. "
+            "--preview-max-dimension is retained as a deprecated alias"
+        ),
+    )
     parser.add_argument(
         "--display-preview-max-dimension",
         type=int,
@@ -1069,6 +1096,13 @@ def main(argv=None) -> int:
             parser.error("--section is required with --project")
         manifest, output = _paths_from_args(args)
         if args.all_options:
+            if args.analysis_max_dimension:
+                print(
+                    "Ignoring --analysis-max-dimension/--preview-max-dimension: "
+                    "--all-options always writes full-resolution analytical TIFFs. "
+                    "Use --display-preview-max-dimension to limit only the PNG previews.",
+                    file=sys.stderr,
+                )
             comparison_folder = (
                 Path(args.comparison_output_dir).resolve()
                 if args.comparison_output_dir
@@ -1080,7 +1114,7 @@ def main(argv=None) -> int:
         report = stitch_manifest(
             manifest,
             output,
-            preview_max_dimension=args.preview_max_dimension,
+            preview_max_dimension=args.analysis_max_dimension,
             blend=args.blend,
             dry_run=args.dry_run,
             overwrite=args.overwrite,
