@@ -534,6 +534,60 @@ class StitchingTests(unittest.TestCase):
                 {tile["stage_x_m"] for tile in full_overlap_manifest["tiles"]}, {0.0}
             )
 
+    def test_priority_compositor_uses_lowest_tile_index_as_authoritative_layer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            first = np.full((6, 8), 100, dtype=np.uint16)
+            first[:, 6] = 0  # A real zero inside valid geometry must still win.
+            second = np.full((6, 8), 200, dtype=np.uint16)
+            first_path = folder / "tile_first.tif"
+            second_path = folder / "tile_second.tif"
+            tifffile.imwrite(first_path, first)
+            tifffile.imwrite(second_path, second)
+            manifest = {
+                "schema_version": 2,
+                "section_number": 12,
+                # Reverse manifest order to prove priority follows tile_index.
+                "tiles": [
+                    {
+                        "tile_index": 1, "row": 0, "col": 1,
+                        "tile_w_um": 8.0, "tile_h_um": 6.0,
+                        "tile_rot_deg": 0.0, "stage_x_m": 4e-6, "stage_y_m": 0.0,
+                        "image_path": str(second_path), "saved": True,
+                    },
+                    {
+                        "tile_index": 0, "row": 0, "col": 0,
+                        "tile_w_um": 8.0, "tile_h_um": 6.0,
+                        "tile_rot_deg": 0.0, "stage_x_m": 0.0, "stage_y_m": 0.0,
+                        "image_path": str(first_path), "saved": True,
+                    },
+                ],
+            }
+            manifest_path = folder / "tile_manifest.json"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            output = folder / "priority.tif"
+            report = stitch_manifest(
+                manifest_path,
+                output,
+                blend="priority",
+                overlap_search="full",
+                overwrite=True,
+            )
+            stitched = tifffile.imread(output)
+
+            self.assertEqual(stitched.shape, (6, 12))
+            np.testing.assert_array_equal(stitched[:, :6], first[:, :6])
+            np.testing.assert_array_equal(stitched[:, 6], np.zeros(6, dtype=np.uint16))
+            np.testing.assert_array_equal(stitched[:, 7], first[:, 7])
+            np.testing.assert_array_equal(stitched[:, 8:], second[:, 4:])
+            self.assertEqual(report["compositing"]["tile_priority"], [0, 1])
+            self.assertEqual(
+                report["compositing"]["overlap_rule"],
+                "lowest_tile_index_first_valid_pixel_wins",
+            )
+            self.assertEqual(report["registration"]["overlap_search"], "half")
+            self.assertTrue(report["registration"]["overlap_search_forced_by_blend"])
+
     def test_all_options_always_writes_full_resolution_analysis_tiffs(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)
@@ -572,7 +626,11 @@ class StitchingTests(unittest.TestCase):
 
             self.assertEqual(summary["status"], "complete")
             self.assertEqual(summary["analytical_outputs"], "full_resolution")
-            self.assertEqual(len(summary["results"]), 7)
+            self.assertEqual(len(summary["results"]), 3)
+            self.assertEqual(
+                [result["label"] for result in summary["results"]],
+                ["stage_half", "sift_half", "fast_half"],
+            )
             for result in summary["results"]:
                 with self.subTest(configuration=result["label"]):
                     self.assertTrue(result["is_full_resolution"])

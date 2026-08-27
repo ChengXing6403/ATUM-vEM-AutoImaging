@@ -116,11 +116,14 @@ every tile after the first, a PNG in `<output_stem>_match_qa/` shows only the ac
 matches, feature/match counts, nominal displacement, and measured displacement. Rejected attempts
 also produce a labeled QA PNG with no accepted green match lines.
 
-A geometry-derived validity mask excludes rotated black filler, and overlap blending can use
-`feather` or `average`. TIFF dtype is preserved, including 16-bit data, and full outputs use
-BigTIFF/memory-mapped processing. Tiles are inspected from their headers and streamed one pair at a
-time instead of all being retained in memory. The QA preview is produced synchronously after the
-last tile; the full-resolution stitch can run in a separate background Python process.
+A geometry-derived validity mask excludes rotated black filler. Overlap compositing can use
+`feather`, `average`, or `priority`. Priority mode sorts by `tile_index`: the lowest-numbered tile is
+the top authoritative layer, and later tiles fill only pixels not already covered by valid geometry.
+It never averages or feathers overlapping values, and it always uses facing-half feature matching.
+TIFF dtype is preserved, including 16-bit data, and full outputs use BigTIFF/memory-mapped
+processing. Tiles are inspected from their headers and streamed one pair at a time instead of all
+being retained in memory. The QA preview is produced synchronously after the last tile; the
+full-resolution stitch can run in a separate background Python process.
 
 The stitched TIFF is the analytical source of truth. It preserves the source dtype (including all
 16 bits of a `uint16` acquisition), is written uncompressed, and uses BigTIFF so outputs larger than
@@ -151,6 +154,10 @@ python python\stitch_tiles.py --tile-dir "C:\path\to\section_00100" `
 # FAST refinement using the two facing half-tiles.
 python python\stitch_tiles.py --tile-dir "C:\path\to\section_00100" `
   --registration fast --overlap-search half --overwrite
+
+# First tile wins every overlap; matching is automatically restricted to facing halves.
+python python\stitch_tiles.py --tile-dir "C:\path\to\section_00100" `
+  --blend priority --registration fast --overwrite
 
 # Inspect placement and memory estimates without writing an image.
 python python\stitch_tiles.py --manifest "C:\path\to\tile_manifest.json" --dry-run
@@ -200,27 +207,29 @@ registration examines.
 python python\stitch_tiles.py --tile-dir "C:\old_project\section_100_tiles" `
   --tile-glob "tile_*.tif" --grid-cols 4 --tile-order snake `
   --overlap-x-percent 10 --overlap-y-percent 10 `
-  --registration fast --overlap-search full `
+  --blend priority --registration fast --overlap-search half `
   --comparison-output-dir "C:\old_project\section_100_stitch_test" --overwrite
 
-# Test the stage baseline and every SIFT/FAST x expected/half/full combination.
+# Compare stage placement, SIFT, and FAST; both feature modes use facing halves.
 python python\stitch_tiles.py --tile-dir "C:\old_project\section_100_tiles" `
   --tile-glob "tile_*.tif" --grid-cols 4 --tile-order snake `
   --overlap-x-percent 10 --overlap-y-percent 10 `
-  --all-options --display-preview-max-dimension 3000 `
+  --blend priority --all-options --display-preview-max-dimension 3000 `
   --comparison-output-dir "C:\old_project\section_100_all_options" --overwrite
 ```
 
-`--all-options` saves seven configurations: the stage-only baseline and six feature combinations.
+`--all-options` saves three configurations: the stage-only baseline, SIFT with facing-half matching,
+and FAST with facing-half matching.
 Each configuration has a TIFF, native PNG preview, JSON report, and per-pair match QA PNGs. The root
-folder contains `comparison_grid.png` and `comparison_report.json`. All seven analytical TIFFs are
+folder contains `comparison_grid.png` and `comparison_report.json`. All three analytical TIFFs are
 always written at full resolution; `--display-preview-max-dimension` limits only their display-only
 PNG companions. For rotated legacy rasters with black filler, also supply `--rotation-deg`,
 `--content-width-px`, and `--content-height-px` so the generated masks describe the pre-rotation
 content rectangle.
 
 The monitor exposes stage/SIFT/FAST registration, expected/half/full feature search, matching
-thresholds, and accepted-match QA. It also has `Stitch Selected Section` and
+thresholds, and accepted-match QA. Selecting the priority compositor sets feature search to `half`.
+It also has `Stitch Selected Section` and
 `Create Preview From Existing Stitch`. Its stitched
 and acquired views prefer the PNG companion when one exists. Stitch reports are saved beside the
 TIFF as `.tif.json`, while automatic job records move from `stitch_jobs/pending` to `completed` or

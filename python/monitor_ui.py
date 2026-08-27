@@ -244,6 +244,9 @@ class PersistentMonitorUI:
             self.params["stitch_registration"] = self.stitch_registration_var.get()
             self.params["stitch_overlap_search"] = self.stitch_overlap_search_var.get()
             self.params["stitch_match_qa"] = self.stitch_match_qa_var.get()
+            if self.params["stitch_blend"] == "priority":
+                self.params["stitch_overlap_search"] = "half"
+                self.stitch_overlap_search_var.set("half")
 
             for key in ("mosaic_overlap_x_percent", "mosaic_overlap_y_percent"):
                 overlap = float(self.params.get(key, 10.0))
@@ -372,10 +375,11 @@ class PersistentMonitorUI:
         self.feature_detector_var.set(self.params.get("feature_detector", "FAST_BRIEF"))
         self.matching_mode_var.set(self.params.get("matching_mode", "roi_template"))
         self.autofocus_policy_var.set(self.params.get("autofocus_policy", "external_overview_only"))
-        self.stitch_blend_var.set(self.params.get("stitch_blend", "feather"))
+        selected_blend = self.params.get("stitch_blend", "feather")
+        self.stitch_blend_var.set(selected_blend)
         self.stitch_registration_var.set(self.params.get("stitch_registration", "stage"))
         self.stitch_overlap_search_var.set(
-            self.params.get("stitch_overlap_search", "expected")
+            "half" if selected_blend == "priority" else self.params.get("stitch_overlap_search", "expected")
         )
 
     def reset_autofocus_region(self):
@@ -646,10 +650,17 @@ class PersistentMonitorUI:
         ).pack(anchor="w")
         make_param_input(stitch_frame, "Preview max dimension", "stitch_preview_max_dimension")
         row_blend = ttk.Frame(stitch_frame); row_blend.pack(fill="x", pady=2)
-        ttk.Label(row_blend, text="Overlap blend").pack(side=tk.LEFT)
-        self.stitch_blend_var = tk.StringVar(value=self.params.get("stitch_blend", "feather"))
+        ttk.Label(row_blend, text="Overlap compositor").pack(side=tk.LEFT)
+        initial_stitch_blend = self.params.get("stitch_blend", "feather")
+        self.stitch_blend_var = tk.StringVar(value=initial_stitch_blend)
         ttk.OptionMenu(
-            row_blend, self.stitch_blend_var, self.stitch_blend_var.get(), "feather", "average"
+            row_blend,
+            self.stitch_blend_var,
+            self.stitch_blend_var.get(),
+            "feather",
+            "average",
+            "priority",
+            command=self._on_stitch_blend_changed,
         ).pack(side=tk.RIGHT)
         row_registration = ttk.Frame(stitch_frame); row_registration.pack(fill="x", pady=2)
         ttk.Label(row_registration, text="Registration").pack(side=tk.LEFT)
@@ -667,7 +678,11 @@ class PersistentMonitorUI:
         row_overlap_search = ttk.Frame(stitch_frame); row_overlap_search.pack(fill="x", pady=2)
         ttk.Label(row_overlap_search, text="Feature search area").pack(side=tk.LEFT)
         self.stitch_overlap_search_var = tk.StringVar(
-            value=self.params.get("stitch_overlap_search", "expected")
+            value=(
+                "half"
+                if initial_stitch_blend == "priority"
+                else self.params.get("stitch_overlap_search", "expected")
+            )
         )
         ttk.OptionMenu(
             row_overlap_search,
@@ -681,6 +696,10 @@ class PersistentMonitorUI:
             stitch_frame,
             text="Save accepted-match QA for every new tile",
             variable=self.stitch_match_qa_var,
+        ).pack(anchor="w")
+        ttk.Label(
+            stitch_frame,
+            text="priority: lowest tile number is on top; matching uses facing halves",
         ).pack(anchor="w")
         make_param_input(stitch_frame, "Registration scale", "stitch_registration_scale")
         make_param_input(
@@ -736,14 +755,18 @@ class PersistentMonitorUI:
             return
         output = os.path.join(stitched_folder, f"section_{section:05d}.tif")
         log_path = os.path.join(str(ACTIVE_PROJECT.logs), f"manual_stitch_section_{section:05d}.log")
+        selected_blend = self.stitch_blend_var.get()
+        selected_overlap_search = (
+            "half" if selected_blend == "priority" else self.stitch_overlap_search_var.get()
+        )
         command = [
             sys.executable,
             os.path.join(os.path.dirname(os.path.abspath(__file__)), "stitch_tiles.py"),
             "--manifest", manifest,
             "--output", output,
-            "--blend", self.stitch_blend_var.get(),
+            "--blend", selected_blend,
             "--registration", self.stitch_registration_var.get(),
-            "--overlap-search", self.stitch_overlap_search_var.get(),
+            "--overlap-search", selected_overlap_search,
             "--registration-scale",
             str(self._live_numeric_param("stitch_registration_scale", 0.35)),
             "--registration-max-features",
@@ -780,13 +803,16 @@ class PersistentMonitorUI:
                 match_qa_text = f"Match QA: {os.path.splitext(output)[0]}_match_qa\n"
             else:
                 match_qa_text = "Match QA: disabled\n"
+            compositor_text = f"Compositor: {selected_blend}"
+            if selected_blend == "priority":
+                compositor_text += " (lowest tile number wins)"
             messagebox.showinfo(
                 "Stitching",
                 f"Started section {section} stitch (PID {process.pid}).\n\n"
                 f"Analysis TIFF: {output}\n"
                 f"Display preview: {os.path.splitext(output)[0]}_preview.png\n"
-                f"Registration: {registration} / "
-                f"{self.stitch_overlap_search_var.get()}\n"
+                f"Registration: {registration} / {selected_overlap_search}\n"
+                f"{compositor_text}\n"
                 f"{match_qa_text}"
                 f"Log: {log_path}",
                 parent=self.root,
@@ -807,6 +833,10 @@ class PersistentMonitorUI:
             return float(self.entries[name].get())
         except (KeyError, TypeError, ValueError):
             return float(self.params.get(name, default))
+
+    def _on_stitch_blend_changed(self, selected_blend=None):
+        if (selected_blend or self.stitch_blend_var.get()) == "priority":
+            self.stitch_overlap_search_var.set("half")
 
     def open_full_resolution_tiff_viewer(self):
         """Launch the memory-mapped TIFF viewer on this project's stitches."""

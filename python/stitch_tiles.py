@@ -208,7 +208,7 @@ def _geometry_mask(tile: dict, width: int, height: int, px_x: float, px_y: float
 
 
 def _blend_weight(mask: np.ndarray, blend: str) -> np.ndarray:
-    if blend == "average":
+    if blend in ("average", "priority"):
         return (mask > 0).astype(np.float32)
     # distanceTransform has no finite boundary when the valid mask fills the
     # complete raster. A one-pixel zero border keeps feather weights finite.
@@ -231,7 +231,12 @@ def _accumulate(placements, canvas_shape, facts, scale, blend, temporary_dir: Pa
         sums[:] = 0
         weights[:] = 0
 
-    for item in placements:
+    ordered_placements = (
+        sorted(placements, key=lambda item: int(item["tile"]["tile_index"]))
+        if blend == "priority"
+        else placements
+    )
+    for item in ordered_placements:
         image = cv2.imread(str(item["path"]), cv2.IMREAD_UNCHANGED)
         if image is None:
             raise ValueError(f"OpenCV could not read {item['path']} during stitching")
@@ -276,16 +281,28 @@ def _accumulate(placements, canvas_shape, facts, scale, blend, temporary_dir: Pa
             weight_strip = weight[
                 source_row_start:source_row_end, src_x0:src_x1
             ]
-            if channels == 1:
-                tile_strip *= weight_strip
+            destination_sums = sums[
+                destination_row_start:destination_row_end, dst_x0:dst_x1
+            ]
+            destination_weights = weights[
+                destination_row_start:destination_row_end, dst_x0:dst_x1
+            ]
+            if blend == "priority":
+                # The lowest tile_index is the top/authoritative layer. Once
+                # a valid pixel is claimed, later tiles cannot change it.
+                unclaimed = (destination_weights <= 0) & (weight_strip > 0)
+                if channels == 1:
+                    destination_sums[unclaimed] = tile_strip[unclaimed]
+                else:
+                    destination_sums[unclaimed, :] = tile_strip[unclaimed, :]
+                destination_weights[unclaimed] = 1.0
             else:
-                tile_strip *= weight_strip[:, :, None]
-            sums[
-                destination_row_start:destination_row_end, dst_x0:dst_x1
-            ] += tile_strip
-            weights[
-                destination_row_start:destination_row_end, dst_x0:dst_x1
-            ] += weight_strip
+                if channels == 1:
+                    tile_strip *= weight_strip
+                else:
+                    tile_strip *= weight_strip[:, :, None]
+                destination_sums += tile_strip
+                destination_weights += weight_strip
         del image, tile_strip, weight, weight_strip, mask
     return sums, weights
 
@@ -485,13 +502,14 @@ def stitch_manifest(
     output_path = Path(output_path).resolve()
     if output_path.exists() and not overwrite and not dry_run:
         raise FileExistsError(f"Output already exists: {output_path}")
-    if blend not in ("feather", "average"):
-        raise ValueError("blend must be 'feather' or 'average'")
+    if blend not in ("feather", "average", "priority"):
+        raise ValueError("blend must be 'feather', 'average', or 'priority'")
     registration = str(registration).strip().lower()
-    overlap_search = str(overlap_search).strip().lower()
+    requested_overlap_search = str(overlap_search).strip().lower()
+    overlap_search = "half" if blend == "priority" else requested_overlap_search
     if registration not in REGISTRATION_MODES:
         raise ValueError(f"registration must be one of {REGISTRATION_MODES}")
-    if overlap_search not in OVERLAP_MODES:
+    if requested_overlap_search not in OVERLAP_MODES:
         raise ValueError(f"overlap_search must be one of {OVERLAP_MODES}")
     if registration != "stage":
         if not 0.0 < float(registration_scale) <= 1.0:
@@ -550,9 +568,26 @@ def stitch_manifest(
         "output_path": str(output_path),
         "created": _now(),
         "blend": blend,
+        "compositing": {
+            "mode": blend,
+            "overlap_rule": (
+                "lowest_tile_index_first_valid_pixel_wins"
+                if blend == "priority"
+                else "weighted_overlap"
+            ),
+            "tile_priority": (
+                sorted(int(item["tile"]["tile_index"]) for item in placements)
+                if blend == "priority"
+                else None
+            ),
+        },
         "registration": {
             "mode": registration,
             "overlap_search": overlap_search,
+            "requested_overlap_search": requested_overlap_search,
+            "overlap_search_forced_by_blend": bool(
+                blend == "priority" and requested_overlap_search != "half"
+            ),
             "scale": float(registration_scale),
             "max_features": int(registration_max_features),
             "ratio": float(registration_ratio),
@@ -841,14 +876,9 @@ def _comparison_grid(items: list[dict], output_path: Path) -> None:
 
 
 def run_all_options(manifest_path: Path, output_folder: Path, args) -> dict:
-    """Run stage baseline plus SIFT/FAST across all overlap-search modes."""
+    """Run stage baseline plus SIFT and FAST using facing-half matching."""
     output_folder.mkdir(parents=True, exist_ok=True)
-    configurations = [("stage", "expected")]
-    configurations.extend(
-        (detector, overlap)
-        for detector in ("sift", "fast")
-        for overlap in OVERLAP_MODES
-    )
+    configurations = [("stage", "half"), ("sift", "half"), ("fast", "half")]
     results = []
     for detector, overlap in configurations:
         label = f"{detector}_{overlap}"
@@ -1017,7 +1047,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--preview-from-tiff",
         help="Create only a native PNG preview from an existing analytical TIFF",
     )
-    parser.add_argument("--blend", choices=("feather", "average"), default="feather")
+    parser.add_argument(
+        "--blend",
+        choices=("feather", "average", "priority"),
+        default="feather",
+        help=(
+            "Overlap compositor. priority makes the lowest tile_index authoritative "
+            "and forces facing-half feature matching"
+        ),
+    )
     parser.add_argument(
         "--registration",
         choices=REGISTRATION_MODES,
@@ -1067,7 +1105,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--all-options",
         action="store_true",
-        help="Run stage baseline plus SIFT/FAST with expected/half/full searches",
+        help="Run stage baseline plus SIFT and FAST, using facing-half matching",
     )
     parser.add_argument(
         "--comparison-output-dir",

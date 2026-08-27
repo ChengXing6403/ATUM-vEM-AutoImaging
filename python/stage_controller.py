@@ -3928,6 +3928,17 @@ def save_tile_image_and_update_state(state, tile_index, imagei, image_id, logger
     return True
 
 
+def resolved_stitch_compositing(state):
+    """Return the configured compositor and its effective feature-search area."""
+    blend = str(state.get("stitch_blend", UI_PARAMS.get("stitch_blend", "feather")))
+    overlap_search = str(
+        state.get("stitch_overlap_search", UI_PARAMS.get("stitch_overlap_search", "expected"))
+    )
+    if blend == "priority":
+        overlap_search = "half"
+    return blend, overlap_search
+
+
 def write_tile_contact_sheet(state, aq_output_folder, logger):
     """Create a geometry-aware QA preview from raw rotated tile rasters."""
     section_number = int(state.get("section_number", 0))
@@ -3941,6 +3952,18 @@ def write_tile_contact_sheet(state, aq_output_folder, logger):
     try:
         from stitch_tiles import stitch_manifest
 
+        stitch_blend, stitch_overlap_search = resolved_stitch_compositing(state)
+        logger.log(
+            f"Tile stitch compositing: mode={stitch_blend}, "
+            f"overlap_search={stitch_overlap_search}, "
+            + (
+                "priority=lowest tile_index first; earlier valid pixels remain authoritative."
+                if stitch_blend == "priority"
+                else "overlap pixels use weighted blending."
+            ),
+            level="INFO",
+        )
+
         report = stitch_manifest(
             manifest_path,
             preview_path,
@@ -3950,16 +3973,11 @@ def write_tile_contact_sheet(state, aq_output_folder, logger):
                     UI_PARAMS.get("stitch_preview_max_dimension", 3000),
                 )
             ),
-            blend=str(state.get("stitch_blend", UI_PARAMS.get("stitch_blend", "feather"))),
+            blend=stitch_blend,
             registration=str(
                 state.get("stitch_registration", UI_PARAMS.get("stitch_registration", "stage"))
             ),
-            overlap_search=str(
-                state.get(
-                    "stitch_overlap_search",
-                    UI_PARAMS.get("stitch_overlap_search", "expected"),
-                )
-            ),
+            overlap_search=stitch_overlap_search,
             save_match_qa=bool(
                 state.get("stitch_match_qa", UI_PARAMS.get("stitch_match_qa", True))
             ),
@@ -4077,6 +4095,7 @@ def enqueue_full_stitch(state, logger):
     display_preview_path = os.path.abspath(
         os.path.join(str(ACTIVE_PROJECT.stitched), f"section_{section_number:05d}_preview.png")
     )
+    stitch_blend, stitch_overlap_search = resolved_stitch_compositing(state)
     pending_dir = ACTIVE_PROJECT.stitch_jobs / "pending"
     pending_dir.mkdir(parents=True, exist_ok=True)
     job_path = pending_dir / f"section_{section_number:05d}_{run_uuid}.json"
@@ -4095,15 +4114,11 @@ def enqueue_full_stitch(state, logger):
                 UI_PARAMS.get("stitch_preview_max_dimension", 3000),
             )
         ),
-        "blend": str(state.get("stitch_blend", UI_PARAMS.get("stitch_blend", "feather"))),
+        "blend": stitch_blend,
         "registration": str(
             state.get("stitch_registration", UI_PARAMS.get("stitch_registration", "stage"))
         ),
-        "overlap_search": str(
-            state.get(
-                "stitch_overlap_search", UI_PARAMS.get("stitch_overlap_search", "expected")
-            )
-        ),
+        "overlap_search": stitch_overlap_search,
         "match_qa": bool(
             state.get("stitch_match_qa", UI_PARAMS.get("stitch_match_qa", True))
         ),
@@ -4144,11 +4159,16 @@ def enqueue_full_stitch(state, logger):
         "created": datetime.now().isoformat(),
     }
     write_json_atomic(str(job_path), job)
+    priority_log = (
+        "priority_order=lowest tile_index first, " if job["blend"] == "priority" else ""
+    )
     logger.log(
         f"Queued full-resolution stitch: section={section_number}, job={job_path}, "
         f"manifest={manifest_path}, analytical_output={output_path}, "
         f"display_only_preview={display_preview_path}, "
-        f"registration={job['registration']}, overlap_search={job['overlap_search']}, "
+        f"compositor={job['blend']}, registration={job['registration']}, "
+        f"overlap_search={job['overlap_search']}, "
+        f"{priority_log}"
         f"match_qa={job['match_qa']}.",
         level="INFO",
     )
@@ -4168,15 +4188,11 @@ def enqueue_full_stitch(state, logger):
         "--job",
         str(job_path),
         "--blend",
-        str(state.get("stitch_blend", UI_PARAMS.get("stitch_blend", "feather"))),
+        stitch_blend,
         "--registration",
         str(state.get("stitch_registration", UI_PARAMS.get("stitch_registration", "stage"))),
         "--overlap-search",
-        str(
-            state.get(
-                "stitch_overlap_search", UI_PARAMS.get("stitch_overlap_search", "expected")
-            )
-        ),
+        stitch_overlap_search,
         "--registration-scale",
         str(
             float(
