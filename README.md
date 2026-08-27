@@ -159,6 +159,32 @@ python python\stitch_tiles.py --manifest "C:\path\to\tile_manifest.json" --dry-r
 python python\stitch_tiles.py --preview-from-tiff "C:\path\to\section_00100.tif"
 ```
 
+### Full-resolution TIFF viewer
+
+`tiff_viewer.py` opens the analytical stitched TIFF directly as a read-only memory map. It renders
+only the visible source rectangle, so 1:1 inspection and higher zoom do not load the complete
+BigTIFF into RAM or alter its 16-bit values. The monitor's Stitching panel opens it with
+`Open Full-Resolution TIFF Viewer`.
+
+```powershell
+# Open the viewer and add files or recursively search folders from its buttons.
+python python\tiff_viewer.py
+
+# Recursively load every TIFF from a comparison/test output folder at startup.
+python python\tiff_viewer.py "C:\old_project\section_100_all_options"
+
+# Start with an explicit set of analytical TIFF files.
+python python\tiff_viewer.py "C:\test\sift_full.tif" "C:\test\fast_full.tif"
+```
+
+Use the searchable file list or Previous/Next (`PageUp`/`PageDown`) to move through stitches. Drag
+the image to pan, use the mouse wheel or Zoom buttons to zoom around the pointer, and use `Fit` or
+`1:1` for exact source-pixel inspection. The status line reports source coordinates and the exact
+underlying pixel value. Display-percentile and smoothing controls affect the screen view only. The
+viewer intentionally rejects TIFF layouts that cannot be memory-mapped rather than silently loading
+a potentially multi-gigabyte compressed TIFF into memory; the analytical TIFFs written by this
+stitcher are compatible.
+
 ### Older flat tile folders and comparison runs
 
 When `--tile-dir` has no `tile_manifest.json`, the CLI numerically sorts the image filenames and

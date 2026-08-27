@@ -30,6 +30,7 @@ from stitch_tiles import (
     create_native_preview,
     stitch_manifest,
 )
+from tiff_viewer import TiffImageSource, discover_tiffs
 
 
 class ExternalAutofocusTests(unittest.TestCase):
@@ -530,6 +531,48 @@ class StitchingTests(unittest.TestCase):
             self.assertEqual(
                 {tile["stage_x_m"] for tile in full_overlap_manifest["tiles"]}, {0.0}
             )
+
+
+class TiffViewerTests(unittest.TestCase):
+    def test_recursive_discovery_deduplicates_and_naturally_sorts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            nested = folder / "nested"
+            nested.mkdir()
+            for name in ("stitch_10.tif", "stitch_2.tiff", "stitch_1.tif"):
+                tifffile.imwrite(folder / name, np.zeros((8, 8), dtype=np.uint16))
+            tifffile.imwrite(nested / "stitch_3.tif", np.zeros((8, 8), dtype=np.uint16))
+            (folder / "not_an_image.txt").write_text("ignored", encoding="utf-8")
+
+            found = discover_tiffs([folder, folder / "stitch_2.tiff"], recursive=True)
+            self.assertEqual(
+                [path.name for path in found],
+                ["stitch_1.tif", "stitch_2.tiff", "stitch_3.tif", "stitch_10.tif"],
+            )
+            top_level = discover_tiffs([folder], recursive=False)
+            self.assertNotIn("stitch_3.tif", [path.name for path in top_level])
+
+    def test_memory_mapped_viewport_preserves_source_and_exact_pixel_values(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "full_stitch.tif"
+            data = np.arange(300 * 500, dtype=np.uint16).reshape(300, 500)
+            tifffile.imwrite(path, data, compression=None, bigtiff=True)
+            before = hashlib.sha256(path.read_bytes()).hexdigest()
+
+            source = TiffImageSource(path)
+            try:
+                self.assertEqual(source.dtype, np.dtype(np.uint16))
+                self.assertTrue(source.is_bigtiff)
+                self.assertEqual(source.compression, ["NONE"])
+                self.assertEqual(source.pixel_value(17, 23), int(data[23, 17]))
+                rendered = source.render_region(100, 50, 300, 250, 600, 600)
+                self.assertEqual(rendered.size, (600, 600))
+                self.assertEqual(rendered.mode, "RGB")
+            finally:
+                source.close()
+
+            after = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertEqual(before, after)
 
 
 class ProtocolOutputTests(unittest.TestCase):

@@ -707,6 +707,11 @@ class PersistentMonitorUI:
             text="Create Preview From Existing Stitch",
             command=self.preview_selected_stitch,
         ).pack(fill="x", pady=2)
+        ttk.Button(
+            stitch_frame,
+            text="Open Full-Resolution TIFF Viewer",
+            command=self.open_full_resolution_tiff_viewer,
+        ).pack(fill="x", pady=2)
 
         # Auto-Stig Parameters
         stig_frame = make_section(left_controls, "Auto-Stig")
@@ -802,6 +807,19 @@ class PersistentMonitorUI:
             return float(self.entries[name].get())
         except (KeyError, TypeError, ValueError):
             return float(self.params.get(name, default))
+
+    def open_full_resolution_tiff_viewer(self):
+        """Launch the memory-mapped TIFF viewer on this project's stitches."""
+        viewer_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tiff_viewer.py")
+        try:
+            subprocess.Popen(
+                [sys.executable, viewer_path, stitched_folder],
+                stdin=subprocess.DEVNULL,
+                close_fds=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except Exception as exc:
+            messagebox.showerror("TIFF Viewer", str(exc), parent=self.root)
 
     def preview_selected_stitch(self):
         """Create a native-viewable companion for an already stitched TIFF."""
