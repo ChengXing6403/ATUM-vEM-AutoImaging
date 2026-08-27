@@ -234,8 +234,8 @@ content rectangle.
 
 Use `--mask-inset-sweep` to test 10, 25, 50, 100, and 200 source pixels removed from every local
 rotated tile edge. Each configuration is stitched independently at full resolution using priority
-compositing and facing-half matching. Use `--registration sift`, `fast`, or `stage` to select the
-placement method shared by all five runs. Because the inset is removed from both opposing edges,
+compositing and facing-half matching. SIFT is the default placement method for this sweep; use
+`--registration fast` or `--registration stage` to override it for all five runs. Because the inset is removed from both opposing edges,
 each tile's pre-rotation content width and height must each be greater than twice the requested
 inset (greater than 400 px for the 200 px run).
 

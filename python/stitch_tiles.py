@@ -42,6 +42,15 @@ def _now() -> str:
     return datetime.now().isoformat()
 
 
+def resolve_registration_mode(
+    requested: str | None, *, mask_inset_sweep: bool = False
+) -> str:
+    """Apply the context-specific CLI registration default."""
+    if requested:
+        return str(requested).strip().lower()
+    return "sift" if mask_inset_sweep else "stage"
+
+
 def _atomic_json(path: Path, value) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
@@ -1099,6 +1108,9 @@ def run_all_options(manifest_path: Path, output_folder: Path, args) -> dict:
 def run_mask_inset_sweep(manifest_path: Path, output_folder: Path, args) -> dict:
     """Stitch the five requested conservative geometry-mask inset values."""
     output_folder.mkdir(parents=True, exist_ok=True)
+    registration = resolve_registration_mode(
+        getattr(args, "registration", None), mask_inset_sweep=True
+    )
     results = []
     for inset_px in MASK_INSET_SWEEP_PX:
         label = f"inset_{inset_px:04d}px"
@@ -1113,7 +1125,7 @@ def run_mask_inset_sweep(manifest_path: Path, output_folder: Path, args) -> dict
                 overwrite=args.overwrite,
                 create_display_preview=True,
                 display_preview_max_dimension=args.display_preview_max_dimension,
-                registration=args.registration,
+                registration=registration,
                 overlap_search="half",
                 save_match_qa=not args.no_match_qa,
                 match_qa_folder=run_folder / "match_qa",
@@ -1166,7 +1178,7 @@ def run_mask_inset_sweep(manifest_path: Path, output_folder: Path, args) -> dict
         "output_folder": str(output_folder),
         "analytical_outputs": "full_resolution",
         "blend": "priority",
-        "registration": args.registration,
+        "registration": registration,
         "overlap_search": "half",
         "mask_insets_px": list(MASK_INSET_SWEEP_PX),
         "comparison_grid": str(grid_path),
@@ -1293,8 +1305,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--registration",
         choices=REGISTRATION_MODES,
-        default="stage",
-        help="Placement mode: stage-only baseline, SIFT, or FAST keypoints with BRISK descriptors",
+        default=None,
+        help=(
+            "Placement mode: stage-only baseline, SIFT, or FAST keypoints with BRISK "
+            "descriptors (default: SIFT for --mask-inset-sweep; stage otherwise)"
+        ),
     )
     parser.add_argument(
         "--overlap-search",
@@ -1371,6 +1386,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    args.registration = resolve_registration_mode(
+        args.registration, mask_inset_sweep=args.mask_inset_sweep
+    )
     job_path = Path(args.job).resolve() if args.job else None
     try:
         if args.preview_from_tiff:

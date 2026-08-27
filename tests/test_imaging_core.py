@@ -29,6 +29,7 @@ from project_management import (
 from stitch_tiles import (
     create_legacy_folder_manifest,
     create_native_preview,
+    resolve_registration_mode,
     run_all_options,
     run_mask_inset_sweep,
     stitch_manifest,
@@ -346,6 +347,17 @@ class ProjectStateTests(unittest.TestCase):
 
 
 class StitchingTests(unittest.TestCase):
+    def test_registration_defaults_to_sift_only_for_mask_inset_sweep(self):
+        self.assertEqual(
+            resolve_registration_mode(None, mask_inset_sweep=True), "sift"
+        )
+        self.assertEqual(
+            resolve_registration_mode(None, mask_inset_sweep=False), "stage"
+        )
+        self.assertEqual(
+            resolve_registration_mode("fast", mask_inset_sweep=True), "fast"
+        )
+
     @staticmethod
     def _raw_rotated_tile(path, value, width_um, height_um, angle_deg, pixels_per_um):
         theta = math.radians(angle_deg)
