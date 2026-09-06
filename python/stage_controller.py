@@ -497,6 +497,39 @@ def build_fail_beam_off_response():
     }
 
 
+def apply_beam_on(response, logger=None):
+    """
+    Ask the column to switch the beam on as part of a start-of-section response.
+
+    Every failure path here returns BeamState Off and, historically, nothing ever turned it
+    back on again: one failed section left the beam off, so every later section imaged a
+    dark, signal-free field and could never match.  Re-asserting beam-on when a section
+    starts makes a single failure cost one section instead of the rest of the run.
+
+    The value is configurable because BeamState is part of the orchestrator's JSON contract
+    rather than the .proto/schema set in this repo, so it cannot be validated from here.
+    Set beam_on_at_section_start=false to disable if the column rejects the command.
+    """
+    if not bool(UI_PARAMS.get("beam_on_at_section_start", True)):
+        return response
+    target = str(UI_PARAMS.get("beam_on_target_value", "On"))
+    response["Microscope"] = {
+        "StackName": "Microscope",
+        "Settings": {
+            "BeamState": {
+                "TargetValue": target
+            }
+        }
+    }
+    if logger:
+        logger.log(
+            f"Requesting BeamState '{target}' at section start so a previous failure's "
+            "beam-off cannot silently darken this section.",
+            level="INFO",
+        )
+    return response
+
+
 def build_success_no_action_response():
     return {
         "Status": {
@@ -573,6 +606,24 @@ def load_params_from_ui_format(params_path):
         "remove_scale_shear": False,
         "translation_rotation_only": False,
         "matching_mode": "roi_template",
+        "row_flip_180": False,
+        "auto_row_flip": True,
+        "match_max_rotation_delta_deg": 30.0,
+        "match_min_inliers": 8,
+        "match_min_inlier_ratio": 0.05,
+        "match_min_inside_fraction": 0.9,
+        "rotation_search_fallback": True,
+        "rotation_search_step_deg": 5,
+        "rotation_search_size": 512,
+        "rotation_search_min_response": 0.15,
+        "rotation_search_expect_flip_angles": True,
+        "rotation_search_angle_tolerance_deg": 35.0,
+        "overview_exposure_check": True,
+        "overview_exposure_min_ratio": 0.5,
+        "beam_on_at_section_start": True,
+        "beam_on_target_value": "On",
+        "reference_override_for_section": 0,
+        "reference_override_section": 0,
         "full_overview_scale": 0.5,
         "max_match_features": 50000,
         "bf_max_features": 12000,
@@ -1065,6 +1116,30 @@ def bounding_box_calculation(M, img1, img2, prev_roi, logger):
     translation = (ptl[0] - ntl[0], ptl[1] - ntl[1])
     good_match  = bounding_box_proportion_check(pwidth, pheight, nwidth, nheight, logger)
 
+    # The width/height check above is vacuous once the affine is constrained to
+    # rotation+translation, because scale is then 1 by construction.  A similarity fitted
+    # to a wrong correspondence cluster can therefore report perfect proportions while
+    # placing the ROI far outside the search image, where clamping silently collapses it
+    # into a degenerate box.  Require the matched ROI to actually sit inside the image.
+    centre_x = 0.5 * (ntl[0] + nbr[0])
+    centre_y_up = 0.5 * (ntl[1] + nbr[1])
+    inside_fraction = aabb_inside_fraction(W2, H2, ntl, nbr)
+    min_inside = float(UI_PARAMS.get("match_min_inside_fraction", 0.9))
+    if not (0.0 <= centre_x < W2 and 0.0 <= centre_y_up < H2):
+        good_match = False
+        logger.log(
+            f"Rejected match: ROI centre ({centre_x:.1f}, {centre_y_up:.1f}) lies outside "
+            f"the {W2}x{H2} search image.",
+            "WARN",
+        )
+    elif inside_fraction < min_inside:
+        good_match = False
+        logger.log(
+            f"Rejected match: only {inside_fraction * 100:.1f}% of the matched ROI lies "
+            f"inside the search image (minimum {min_inside * 100:.0f}%).",
+            "WARN",
+        )
+
     logger.log(f"Previous height and width: [{pheight}], [{pwidth}]", "INFO")
     logger.log(f"Current  height and width: [{nheight}], [{nwidth}]", "INFO")
     logger.log(f"Prev vs curr top left: [{ptl}], [{ntl}]", "INFO")
@@ -1098,6 +1173,26 @@ def estimate_rotation_deg_from_affine(M):
 
 def normalize_angle_deg(a: float) -> float:
     return float(a) % 360.0
+
+
+def angular_difference_deg(a, b):
+    """Smallest absolute difference between two angles, in [0, 180]."""
+    delta = abs(normalize_angle_deg(a) - normalize_angle_deg(b)) % 360.0
+    return float(min(delta, 360.0 - delta))
+
+
+def aabb_inside_fraction(width, height, tl_yup, br_yup):
+    """Fraction of an (x, y_up) axis-aligned box that lies inside a width x height image."""
+    box_w = float(br_yup[0]) - float(tl_yup[0])
+    box_h = float(tl_yup[1]) - float(br_yup[1])
+    if box_w <= 0.0 or box_h <= 0.0:
+        return 0.0
+    x_lo = max(0.0, float(tl_yup[0]))
+    x_hi = min(float(width), float(br_yup[0]))
+    y_lo = max(0.0, float(br_yup[1]))
+    y_hi = min(float(height), float(tl_yup[1]))
+    inside = max(0.0, x_hi - x_lo) * max(0.0, y_hi - y_lo)
+    return float(inside / (box_w * box_h))
 
 
 def to_gray(image):
@@ -1405,9 +1500,12 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
 
 # Data Management
 
-def save_features(image_path, cropped_path, roi, jsons, feature_file):
+def save_features(image_path, cropped_path, roi, jsons, feature_file, row_flip=False):
     # Save arrays in a single npz file (fastest for large arrays)
-    np.savez(feature_file, cropped_path=cropped_path, roi=roi, jsons=jsons, image_path=image_path)
+    np.savez(
+        feature_file, cropped_path=cropped_path, roi=roi, jsons=jsons,
+        image_path=image_path, row_flip=bool(row_flip)
+    )
 
 
 def load_features(feature_file):
@@ -1416,8 +1514,10 @@ def load_features(feature_file):
     cropped_path = data['cropped_path']
     image_path = data['image_path'].item()
     jsons = data['jsons']
+    # Older metadata files predate the snake-row 180 deg flip flag.
+    row_flip = bool(data['row_flip']) if 'row_flip' in data.files else False
     # out_of_bounds = data['out_of_bounds']
-    return image_path, cropped_path, roi, jsons #, out_of_bounds
+    return image_path, cropped_path, roi, jsons, row_flip #, out_of_bounds
 
 # Image display functions for testing and verification
 def draw_overlay(img, name, polys=None, section_number=0, logger=None, interactive=True):
@@ -1457,7 +1557,7 @@ def draw_overlay(img, name, polys=None, section_number=0, logger=None, interacti
         if interactive:
             try:
                 cv2.imshow(name, disp)
-                cv2.waitKey(0)
+                cv2.waitKey(1)
             except Exception as e:
                 if logger: logger.log(f"draw_overlay imshow error: {e}", "WARN")
 
@@ -2666,7 +2766,8 @@ def process_first_image(image_path, img_name, output_folder, section_number, log
     primary_json = [item]
     save_features(
         image_path, cropped_path, (top_left, bottom_right), primary_json,
-        os.path.join(output_folder, f"metadata_{img_name}")
+        os.path.join(output_folder, f"metadata_{img_name}"),
+        row_flip=bool(UI_PARAMS.get("row_flip_180", False)),
     )
     return primary_json
 
@@ -2751,6 +2852,7 @@ def progressive_template_matching(prev_full_img, base_template_img, curr_full_im
     stage_boxes = []    # [{"k":k, "tl":(x,y_up), "br":(x,y_up)}] in FULL coords
     last_ntl = last_nbr = None
     last_M = None
+    last_data = {}
     last_good = False
     last_good_match = False
 
@@ -2816,6 +2918,7 @@ def progressive_template_matching(prev_full_img, base_template_img, curr_full_im
 
         # Update trackers
         last_ntl, last_nbr, last_M, last_good = ntl_full, nbr_full, M, True
+        last_data = data
         last_good_match = bool(good_match)
 
         # Prepare next stage search area:
@@ -2827,8 +2930,8 @@ def progressive_template_matching(prev_full_img, base_template_img, curr_full_im
 
     if not last_good:
         # Fall back to standard template matching on full image
-        tl, br, dtheta, good_match = template_matching(base_template_img, curr_full_img, base_prev_roi, section_number, logger)
-        return tl, br, dtheta, stage_boxes, good_match
+        tl, br, dtheta, good_match, data = template_matching(base_template_img, curr_full_img, base_prev_roi, section_number, logger)
+        return tl, br, dtheta, stage_boxes, good_match, data
 
     # Rotation estimate from the last affine
     try:
@@ -2836,7 +2939,7 @@ def progressive_template_matching(prev_full_img, base_template_img, curr_full_im
     except Exception:
         delta_theta = 0.0
 
-    return (int(last_ntl[0]), int(last_ntl[1])), (int(last_nbr[0]), int(last_nbr[1])), delta_theta, stage_boxes, last_good_match
+    return (int(last_ntl[0]), int(last_ntl[1])), (int(last_nbr[0]), int(last_nbr[1])), delta_theta, stage_boxes, last_good_match, last_data
 
 
 def template_matching(template, image, prev_roi, section_number, logger):
@@ -2854,7 +2957,7 @@ def template_matching(template, image, prev_roi, section_number, logger):
     )
     if top_left is None or bottom_right is None or M is None:
         logger.log("template_matching failed: insufficient matches / affine.", level="WARN")
-        return None, None, 0.0, False
+        return None, None, 0.0, False, {}
     
     # Assume the FAST match is correct, in bounds. This is to create metrics
     truetop_left, truebottom_right = top_left, bottom_right
@@ -2926,7 +3029,7 @@ def template_matching(template, image, prev_roi, section_number, logger):
 
     # Place holder false value for testing
     # good_match == False
-    return (int(top_left[0]), int(top_left[1])), (int(bottom_right[0]), int(bottom_right[1])), delta_theta, bool(good_match)
+    return (int(top_left[0]), int(top_left[1])), (int(bottom_right[0]), int(bottom_right[1])), delta_theta, bool(good_match), data
 
 
 
@@ -3138,14 +3241,14 @@ def full_overview_matching(prev_full_img, current_full_img, prev_roi, prev_rotat
         SIFT_params=SIFT_PARAMS if FEATURE_DETECTOR == "SIFT" else None,
     )
     if matrix is None:
-        return None, None, 0.0, False
+        return None, None, 0.0, False, {}
 
     transformed = transform_rotated_roi_by_affine(
         prev_full_img, current_full_img, prev_roi, prev_rotation_deg, matrix
     )
     if transformed is None:
         logger.log("Full-overview affine produced an invalid ROI.", level="WARN")
-        return None, None, 0.0, False
+        return None, None, 0.0, False, data
 
     top_left, bottom_right, new_rotation_deg, poly = transformed
     old_w = float(prev_roi[1][0] - prev_roi[0][0])
@@ -3185,16 +3288,290 @@ def full_overview_matching(prev_full_img, current_full_img, prev_roi, prev_rotat
         f"good_match={good_match}.",
         level="INFO"
     )
-    return top_left, bottom_right, new_rotation_deg, bool(good_match)
+    return top_left, bottom_right, new_rotation_deg, bool(good_match), data
+
+
+def check_overview_exposure(current_img, prev_image_path, section_number, logger):
+    """
+    Compare this overview's exposure with the previous section's and shout if it collapsed.
+
+    A beam left off (any failure path returns BeamState Off and nothing turns it back on)
+    produces a dark, signal-free overview in which matching cannot possibly succeed.  That
+    is indistinguishable from a matching bug in the logs unless it is called out here.
+    Returns a dict of stats, or None when the comparison could not be made.
+    """
+    try:
+        prev_img = cv2.imread(str(prev_image_path), cv2.IMREAD_GRAYSCALE)
+        if prev_img is None or current_img is None:
+            return None
+        cur_gray = to_gray(current_img)
+        cur_mean = float(np.mean(cur_gray))
+        prev_mean = float(np.mean(prev_img))
+        cur_range = float(np.percentile(cur_gray, 99) - np.percentile(cur_gray, 1))
+        prev_range = float(np.percentile(prev_img, 99) - np.percentile(prev_img, 1))
+        if prev_mean <= 1.0:
+            return None
+        mean_ratio = cur_mean / prev_mean
+        range_ratio = cur_range / prev_range if prev_range > 1.0 else 1.0
+        min_ratio = float(UI_PARAMS.get("overview_exposure_min_ratio", 0.5))
+        logger.log(
+            f"Overview exposure: mean={cur_mean:.1f} (previous {prev_mean:.1f}, "
+            f"ratio {mean_ratio:.2f}), 1-99% range={cur_range:.1f} (previous "
+            f"{prev_range:.1f}, ratio {range_ratio:.2f}).",
+            level="INFO",
+        )
+        if mean_ratio < min_ratio or range_ratio < min_ratio:
+            logger.log(
+                f"Section {section_number} overview is much darker/flatter than the previous "
+                f"section (brightness {mean_ratio:.0%}, contrast {range_ratio:.0%} of it). "
+                "This usually means the electron beam is off or blanked - every failure path "
+                "in this script sends BeamState Off and nothing turns it back on. Check the "
+                "beam before trusting any matching result below.",
+                level="WARN",
+            )
+        return {"mean_ratio": mean_ratio, "range_ratio": range_ratio}
+    except Exception as exc:
+        logger.log(f"Overview exposure check skipped: {exc}", level="WARN")
+        return None
+
+
+def _normalized_for_correlation(img, size):
+    """Downsample to size x size and zero-mean/unit-variance it for phase correlation."""
+    small = cv2.resize(to_gray(img), (size, size), interpolation=cv2.INTER_AREA).astype(np.float32)
+    return (small - small.mean()) / (small.std() + 1e-6)
+
+
+def rigid_register_rotation_search(prev_img, cur_img, logger=None):
+    """
+    Find the rigid transform mapping prev_img pixel coords -> cur_img pixel coords by
+    sweeping rotation and using phase correlation for translation.
+
+    SIFT descriptor matching collapses on low-contrast, self-similar EM texture once a
+    large rotation is involved (measured on real sections: 61 usable matches across a
+    180 deg row flip versus 1107 within a row, despite equal tissue correlation).  Whole
+    image phase correlation does not depend on local descriptors, so it recovers those
+    flips reliably.  Returns (matrix_2x3, angle_deg, response).
+    """
+    size = int(UI_PARAMS.get("rotation_search_size", 512))
+    step = max(1, int(UI_PARAMS.get("rotation_search_step_deg", 5)))
+    H, W = cur_img.shape[:2]
+    cx, cy = W / 2.0, H / 2.0
+    ref = _normalized_for_correlation(prev_img, size)
+    gray_cur = to_gray(cur_img)
+    scale = float(W) / float(size)
+
+    best_resp, best_ang, best_shift = -1.0, 0.0, (0.0, 0.0)
+
+    def probe(angle):
+        matrix = cv2.getRotationMatrix2D((cx, cy), float(angle), 1.0)
+        rotated = cv2.warpAffine(gray_cur, matrix, (W, H), flags=cv2.INTER_LINEAR,
+                                 borderMode=cv2.BORDER_REPLICATE)
+        return cv2.phaseCorrelate(ref, _normalized_for_correlation(rotated, size))
+
+    for angle in range(0, 360, step):
+        shift, resp = probe(angle)
+        if resp > best_resp:
+            best_resp, best_ang, best_shift = resp, float(angle), shift
+
+    # Refine the winning angle on a 1 degree grid.
+    for angle in np.arange(best_ang - step, best_ang + step + 0.001, 1.0):
+        shift, resp = probe(angle)
+        if resp > best_resp:
+            best_resp, best_ang, best_shift = resp, float(angle), shift
+
+    # cur -> prev is: rotate about the centre by best_ang, then translate by the shift.
+    rotation = np.vstack([cv2.getRotationMatrix2D((cx, cy), best_ang, 1.0), [0.0, 0.0, 1.0]])
+    translation = np.array([[1.0, 0.0, -best_shift[0] * scale],
+                            [0.0, 1.0, -best_shift[1] * scale],
+                            [0.0, 0.0, 1.0]], dtype=np.float64)
+    try:
+        prev_to_cur = np.linalg.inv(translation @ rotation)
+    except np.linalg.LinAlgError:
+        if logger:
+            logger.log("Rotation search produced a singular transform.", level="WARN")
+        return None, 0.0, 0.0
+    return prev_to_cur[:2, :].astype(np.float64), normalize_angle_deg(best_ang), float(best_resp)
+
+
+def rotation_search_matching(prev_full_img, current_full_img, prev_roi, prev_rotation_deg,
+                             section_number, logger):
+    """
+    Descriptor-free fallback: register the two overviews rigidly over all rotations and
+    carry the previous ROI through the result.  Because it searches every angle, it also
+    resolves snake-pattern 180 deg row flips without being told which row it is on.
+    """
+    matrix, angle, response = rigid_register_rotation_search(prev_full_img, current_full_img, logger)
+    if matrix is None:
+        return None, None, 0.0, False, {}
+
+    min_response = float(UI_PARAMS.get("rotation_search_min_response", 0.15))
+    logger.log(
+        f"Rotation search: best angle={angle:.1f} deg, phase-correlation response={response:.4f} "
+        f"(minimum {min_response:.2f}).",
+        level="INFO",
+    )
+    if response < min_response:
+        logger.log("Rotation search response too weak to trust.", level="WARN")
+        return None, None, 0.0, False, {"Inlier Count": 0, "Inlier Ratio": 0.0}
+
+    # On a snake wafer consecutive sections are either upright or flipped; anything else
+    # means the search locked onto the wrong peak.
+    if bool(UI_PARAMS.get("rotation_search_expect_flip_angles", True)):
+        tolerance = float(UI_PARAMS.get("rotation_search_angle_tolerance_deg", 35.0))
+        if min(angular_difference_deg(angle, 0.0), angular_difference_deg(angle, 180.0)) > tolerance:
+            logger.log(
+                f"Rotation search angle {angle:.1f} deg is not near 0 or 180 deg "
+                f"(tolerance {tolerance:.0f}); rejecting.",
+                level="WARN",
+            )
+            return None, None, 0.0, False, {"Inlier Count": 0, "Inlier Ratio": 0.0}
+
+    transformed = transform_rotated_roi_by_affine(
+        prev_full_img, current_full_img, prev_roi, prev_rotation_deg, matrix
+    )
+    if transformed is None:
+        logger.log("Rotation search produced an invalid ROI.", level="WARN")
+        return None, None, 0.0, False, {"Inlier Count": 0, "Inlier Ratio": 0.0}
+
+    top_left, bottom_right, new_rotation_deg, poly = transformed
+    H, W = current_full_img.shape[:2]
+    centre_x = 0.5 * (top_left[0] + bottom_right[0])
+    centre_y_up = 0.5 * (top_left[1] + bottom_right[1])
+    inside = aabb_inside_fraction(W, H, top_left, bottom_right)
+    min_inside = float(UI_PARAMS.get("match_min_inside_fraction", 0.9))
+    good_match = True
+    if not (0.0 <= centre_x < W and 0.0 <= centre_y_up < H):
+        good_match = False
+        logger.log("Rotation search placed the ROI centre outside the overview.", level="WARN")
+    elif inside < min_inside:
+        good_match = False
+        logger.log(
+            f"Rotation search ROI is only {inside * 100:.1f}% inside the overview "
+            f"(minimum {min_inside * 100:.0f}%).",
+            level="WARN",
+        )
+
+    top_left, bottom_right = clamp_and_harden(current_full_img, top_left, bottom_right, min_px=1.0)
+    draw_overlay(current_full_img, "ROTATION_SEARCH_ROI", [poly],
+                 section_number=section_number, logger=logger)
+    logger.log(
+        f"Rotation search ROI: rotation={new_rotation_deg:.2f} deg, good_match={good_match}.",
+        level="INFO",
+    )
+    # Response is reported through the inlier fields so the caller can score passes uniformly.
+    data = {"Inlier Count": int(round(response * 1000)), "Inlier Ratio": float(response)}
+    return top_left, bottom_right, new_rotation_deg, bool(good_match), data
+
+
+def reflect_bbox_180(image_shape, tl, br):
+    """
+    Map an axis-aligned (x, y_up) box through a 180 deg rotation about the image center.
+    Self-inverse: applying it twice returns the original box.
+    """
+    H, W = image_shape[:2]
+    new_tl = (W - br[0], H - br[1])
+    new_br = (W - tl[0], H - tl[1])
+    return new_tl, new_br
+
+
+def _match_pass(flip, prev_full_img, old_cropped_image, current_full_img, prev_roi,
+                prev_rot_deg, mode, section_number, logger):
+    """
+    One matching attempt, optionally against a 180 deg rotated copy of the current image
+    (snake-pattern wafers alternate row orientation).  Geometry is returned in the real
+    (unrotated) current-image frame, together with the evidence used to accept or reject
+    the pass.  Returns None when matching produced no bounding box at all.
+    """
+    match_img = cv2.rotate(current_full_img, cv2.ROTATE_180) if flip else current_full_img
+
+    stage_boxes = []
+    top_left = bottom_right = None
+    new_rotation_deg = 0.0
+    good_match = False
+    data = {}
+
+    if mode in ("roi_template", "template_then_overview"):
+        if bool(UI_PARAMS.get("use_pyramids", False)) and int(UI_PARAMS.get("pyramid_levels", 3)) >= 2:
+            top_left, bottom_right, new_rotation_deg, stage_boxes, good_match, data = progressive_template_matching(
+                prev_full_img, old_cropped_image, match_img, prev_roi, prev_rot_deg, section_number, logger
+            )
+        else:
+            top_left, bottom_right, new_rotation_deg, good_match, data = template_matching(
+                old_cropped_image, match_img, prev_roi, section_number, logger
+            )
+
+    if mode == "full_overview" or (mode == "template_then_overview" and not good_match):
+        if mode == "template_then_overview":
+            logger.log("ROI-template match was rejected; trying full-overview matching.", level="INFO")
+        top_left, bottom_right, new_rotation_deg, good_match, data = full_overview_matching(
+            prev_full_img, match_img, prev_roi, prev_rot_deg, section_number, logger
+        )
+        stage_boxes = []
+
+    if top_left is None or bottom_right is None:
+        return None
+
+    # Inside the match frame both images share an orientation, so the matched ROI angle has
+    # to stay close to the previous section's ROI angle.  A wrong correspondence cluster is
+    # almost always off by tens of degrees - something the size check cannot see at all once
+    # the affine is constrained to rotation+translation.
+    rotation_error = angular_difference_deg(new_rotation_deg, prev_rot_deg)
+    max_rotation_error = float(UI_PARAMS.get("match_max_rotation_delta_deg", 30.0))
+    inlier_count = int(data.get("Inlier Count", 0))
+    inlier_ratio = float(data.get("Inlier Ratio", 0.0))
+    min_inliers = int(UI_PARAMS.get("match_min_inliers", 8))
+    min_inlier_ratio = float(UI_PARAMS.get("match_min_inlier_ratio", 0.05))
+
+    reasons = []
+    if not good_match:
+        reasons.append("bounding-box geometry check failed")
+    if rotation_error > max_rotation_error:
+        reasons.append(
+            f"ROI angle is {rotation_error:.1f} deg from the previous section's "
+            f"{prev_rot_deg:.1f} deg (limit {max_rotation_error:.0f} deg)"
+        )
+    if inlier_count < min_inliers:
+        reasons.append(f"only {inlier_count} RANSAC inliers (minimum {min_inliers})")
+    if inlier_ratio < min_inlier_ratio:
+        reasons.append(f"inlier ratio {inlier_ratio:.3f} below {min_inlier_ratio:.3f}")
+
+    if flip:
+        # Undo the 180 deg working rotation: map the match result and any pyramid stage
+        # boxes back into current_full_img's real (unrotated) pixel coordinate frame.
+        top_left, bottom_right = reflect_bbox_180(match_img.shape, top_left, bottom_right)
+        new_rotation_deg = normalize_angle_deg(new_rotation_deg + 180.0)
+        unflipped_stage_boxes = []
+        for sb in stage_boxes:
+            sb_tl, sb_br = reflect_bbox_180(match_img.shape, sb["tl"], sb["br"])
+            unflipped_stage_boxes.append({**sb, "tl": sb_tl, "br": sb_br})
+        stage_boxes = unflipped_stage_boxes
+
+    return {
+        "flip": bool(flip),
+        "accepted": not reasons,
+        "reasons": reasons,
+        "score": float(inlier_count),
+        "inlier_count": inlier_count,
+        "inlier_ratio": inlier_ratio,
+        "rotation_error_deg": float(rotation_error),
+        "top_left": top_left,
+        "bottom_right": bottom_right,
+        "new_rotation_deg": float(new_rotation_deg),
+        "stage_boxes": stage_boxes,
+    }
 
 
 def _match_current_from_metadata(metadata_path, current_full_img, section_number, logger):
     """
-    Run template matching for current image using one historical metadata file.
-    Returns a dict with match results or None if matching failed to produce a bbox.
+    Match the current overview against one historical metadata file.
+
+    Snake-pattern wafers mount alternate rows 180 deg apart.  Rather than trusting the
+    row_flip_180 switch alone, both orientations are tried (the declared one first) and the
+    better accepted pass wins, so odd and even rows both align without operator input.
+    Returns a dict with match results, or None when no orientation produced a trusted bbox.
     """
     try:
-        prev_image_path, cropped_path, prev_roi, prev_jsons = load_features(metadata_path)
+        prev_image_path, cropped_path, prev_roi, prev_jsons, prev_row_flip = load_features(metadata_path)
     except Exception as e:
         logger.log(f"Failed loading metadata '{metadata_path}': {e}", level="WARN")
         return None
@@ -3214,45 +3591,99 @@ def _match_current_from_metadata(metadata_path, current_full_img, section_number
         logger.log(f"Could not read one of the match images for '{metadata_path}'.", level="WARN")
         return None
 
-    stage_boxes = []
     mode = str(UI_PARAMS.get("matching_mode", "roi_template")).strip().lower()
     if mode not in ("roi_template", "full_overview", "template_then_overview"):
         logger.log(f"Unknown matching_mode '{mode}'; using roi_template.", level="WARN")
         mode = "roi_template"
 
-    top_left = bottom_right = None
-    new_rotation_deg = 0.0
-    good_match = False
+    declared_flip = bool(UI_PARAMS.get("row_flip_180", False)) != bool(prev_row_flip)
+    if bool(UI_PARAMS.get("auto_row_flip", True)):
+        orientations = [declared_flip, not declared_flip]
+    else:
+        orientations = [declared_flip]
 
-    if mode in ("roi_template", "template_then_overview"):
-        if bool(UI_PARAMS.get("use_pyramids", False)) and int(UI_PARAMS.get("pyramid_levels", 3)) >= 2:
-            top_left, bottom_right, new_rotation_deg, stage_boxes, good_match = progressive_template_matching(
-                prev_full_img, old_cropped_image, current_full_img, prev_roi, prev_rot_deg, section_number, logger
+    best = None
+    for flip in orientations:
+        logger.log(
+            f"Match pass: 180 deg pre-rotation {'on' if flip else 'off'} "
+            f"(row settings declare {'on' if declared_flip else 'off'}).",
+            level="INFO",
+        )
+        outcome = _match_pass(
+            flip, prev_full_img, old_cropped_image, current_full_img, prev_roi,
+            prev_rot_deg, mode, section_number, logger
+        )
+        if outcome is None:
+            logger.log(
+                f"Match pass (flip {'on' if flip else 'off'}) produced no bounding box.",
+                level="WARN",
             )
-        else:
-            top_left, bottom_right, new_rotation_deg, good_match = template_matching(
-                old_cropped_image, current_full_img, prev_roi, section_number, logger
+            continue
+        if not outcome["accepted"]:
+            logger.log(
+                f"Rejected match pass (flip {'on' if flip else 'off'}): "
+                f"{'; '.join(outcome['reasons'])}.",
+                level="WARN",
             )
+            continue
+        if best is None or outcome["score"] > best["score"]:
+            best = outcome
 
-    if mode == "full_overview" or (mode == "template_then_overview" and not good_match):
-        if mode == "template_then_overview":
-            logger.log("ROI-template match was rejected; trying full-overview matching.", level="INFO")
-        top_left, bottom_right, new_rotation_deg, good_match = full_overview_matching(
+    if best is None and bool(UI_PARAMS.get("rotation_search_fallback", True)):
+        logger.log(
+            "All descriptor-based passes were rejected; falling back to rotation-search "
+            "registration (searches every angle, so it also resolves row flips).",
+            level="WARN",
+        )
+        tl, br, rot, ok, data = rotation_search_matching(
             prev_full_img, current_full_img, prev_roi, prev_rot_deg, section_number, logger
         )
-        stage_boxes = []
+        if tl is not None and br is not None and ok:
+            return {
+                "top_left": tl,
+                "bottom_right": br,
+                "new_rotation_deg": float(rot),
+                "stage_boxes": [],
+                "prev_rot_deg": float(prev_rot_deg),
+                "good_match": True,
+                # The search reports the absolute rotation between the two overviews, so a
+                # result near 180 deg means this section is flipped relative to the previous.
+                "row_flip_effective": bool(prev_row_flip) != bool(
+                    angular_difference_deg(rot, prev_rot_deg) > 90.0
+                ),
+                "matched_by": "rotation_search",
+            }
 
-    if top_left is None or bottom_right is None:
+    if best is None:
         return None
 
-    top_left, bottom_right = clamp_and_harden(current_full_img, top_left, bottom_right, min_px=1.0)
+    if best["flip"] != declared_flip:
+        logger.log(
+            f"Row orientation auto-corrected: the accepted match needed a 180 deg "
+            f"pre-rotation {'on' if best['flip'] else 'off'}, while the row settings "
+            f"declared {'on' if declared_flip else 'off'}.",
+            level="WARN",
+        )
+
+    top_left, bottom_right = clamp_and_harden(
+        current_full_img, best["top_left"], best["bottom_right"], min_px=1.0
+    )
+    logger.log(
+        f"Accepted match: 180 deg pre-rotation {'on' if best['flip'] else 'off'}, "
+        f"{best['inlier_count']} inliers (ratio {best['inlier_ratio']:.3f}), ROI angle "
+        f"{best['rotation_error_deg']:.2f} deg from the previous section's.",
+        level="INFO",
+    )
     return {
         "top_left": top_left,
         "bottom_right": bottom_right,
-        "new_rotation_deg": float(new_rotation_deg),
-        "stage_boxes": stage_boxes,
+        "new_rotation_deg": float(best["new_rotation_deg"]),
+        "stage_boxes": best["stage_boxes"],
         "prev_rot_deg": float(prev_rot_deg),
-        "good_match": bool(good_match),
+        "good_match": True,
+        # This section's absolute orientation relative to the first row, so the next
+        # section's declared flip stays correct even when auto-detection overrode the switch.
+        "row_flip_effective": bool(prev_row_flip) != bool(best["flip"]),
     }
 
 
@@ -3271,12 +3702,48 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
         logger.log(f"Could not read current image '{image_path}'.", level="WARN")
         return [], False
 
+    if bool(UI_PARAMS.get("overview_exposure_check", True)):
+        try:
+            prev_path = load_features(os.path.join(output_folder, npz_files[-1]))[0]
+            check_overview_exposure(image, prev_path, section_number, logger)
+        except Exception as exc:
+            logger.log(f"Could not run the overview exposure check: {exc}", level="WARN")
+
     max_lookback = max(0, int(UI_PARAMS.get("max_lookback_sections", 3)))
 
-    # Try newest first, then older templates up to lookback limit.
-    candidates = [npz_files[-1]]
-    older = list(reversed(npz_files[:-1]))
-    candidates.extend(older[:max_lookback])
+    # Manual reference override: align this one section against a specific earlier section
+    # instead of the most recent one.  Scoped to a single section number on purpose, so a
+    # setting left in the UI cannot silently re-point every later section as well.
+    override_for = _safe_section_int(UI_PARAMS.get("reference_override_for_section", 0))
+    override_ref = _safe_section_int(UI_PARAMS.get("reference_override_section", 0))
+    if override_for and override_ref and int(section_number) == override_for:
+        chosen = metadata_file_for_section(npz_files, override_ref)
+        if chosen is None:
+            available = [
+                int(re.match(r"^metadata_overview_(\d+)", name, re.IGNORECASE).group(1))
+                for name in npz_files
+                if re.match(r"^metadata_overview_(\d+)", name, re.IGNORECASE)
+            ]
+            logger.log(
+                f"Reference override for section {override_for} asked for section "
+                f"{override_ref}, but no metadata exists for it. Available sections: "
+                f"{sorted(available)}. Not falling back to the automatic reference, because "
+                "an explicit override should never silently align against something else.",
+                level="ERROR",
+            )
+            return [], False
+        logger.log(
+            f"Reference override active: aligning section {section_number} against section "
+            f"{override_ref} ({chosen}) instead of the most recent section. This override "
+            f"applies only to section {override_for}; later sections return to automatic.",
+            level="WARN",
+        )
+        candidates = [chosen]
+    else:
+        # Try newest first, then older templates up to lookback limit.
+        candidates = [npz_files[-1]]
+        older = list(reversed(npz_files[:-1]))
+        candidates.extend(older[:max_lookback])
 
     selected = None
     for idx, meta_name in enumerate(candidates):
@@ -3358,7 +3825,13 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
     if not cv2.imwrite(cropped_path, cropped_image):
         logger.log(f"Could not save cropped template at {cropped_path}.", level="ERROR")
         return [], False
-    save_features(image_path, cropped_path, (top_left, bottom_right), jsons, os.path.join(output_folder, f"metadata_{img_name}"))
+    save_features(
+        image_path, cropped_path, (top_left, bottom_right), jsons,
+        os.path.join(output_folder, f"metadata_{img_name}"),
+        row_flip=bool(
+            selected.get("row_flip_effective", UI_PARAMS.get("row_flip_180", False))
+        ),
+    )
 
     for item in jsons:
         rot, top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
@@ -3390,6 +3863,24 @@ def numbered_files(folder, prefix, suffix):
 
 def metadata_files(output_folder):
     return numbered_files(output_folder, "metadata_overview_", ".npz")
+
+
+def metadata_file_for_section(npz_files, section_number):
+    """Return the metadata filename recorded for one section number, or None."""
+    for name in npz_files:
+        match = re.match(r"^metadata_overview_(\d+)", name, re.IGNORECASE)
+        if match and int(match.group(1)) == int(section_number):
+            return name
+    return None
+
+
+def _safe_section_int(value):
+    """Parse a section number from a UI field, treating blanks/junk as 'not set'."""
+    try:
+        number = int(float(str(value).strip()))
+    except (TypeError, ValueError):
+        return 0
+    return number if number > 0 else 0
 
 
 def overview_files(folder):
@@ -3602,6 +4093,7 @@ def handle_first_iteration(logger):
             }
         }
     }
+    apply_beam_on(response, logger)
     print(json.dumps(response, indent=4))  # Returning JSON output
 
 
@@ -4948,8 +5440,36 @@ def main():
                 return
             section_number = int(context["section_number"])
             jsons_geo = context["roi_geometries"]
+            operation_failed = "failed" in state_status.lower()
 
-            if previous_state == "AutoFocus" and should_run_stig():
+            if operation_failed:
+                retry_key = "af_retry_count" if previous_state == "AutoFocus" else "stig_retry_count"
+                retries_used = int(context.get(retry_key, 0))
+                if retries_used < 1:
+                    logger.log(
+                        f"{previous_state} reported '{state_status}' (instrument-side attempts "
+                        f"already exhausted); retrying the {previous_state} command once from "
+                        "the host before continuing.",
+                        level="WARN",
+                    )
+                    context[retry_key] = retries_used + 1
+                    write_section_context(context)
+                    regenerate = generate_run_af_json if previous_state == "AutoFocus" else generate_run_as_json
+                    print(json.dumps(regenerate(jsons_geo, logger=logger), indent=4))
+                    return
+                logger.log(
+                    f"{previous_state} failed again after a host-side retry (status="
+                    f"'{state_status}'). Flagging section {section_number} for QA review and "
+                    "continuing with imaging using the current column state.",
+                    level="WARN",
+                )
+                update_section_status(
+                    section_number, "prepared", logger,
+                    **{f"{previous_state.lower()}_warning": "failed_after_retry",
+                       f"{previous_state.lower()}_last_status": state_status},
+                )
+
+            if previous_state == "AutoFocus" and not operation_failed and should_run_stig():
                 logger.log("Auto-Stig due: issuing AS JSON.", "INFO")
                 print(json.dumps(generate_run_as_json(jsons_geo, logger=logger), indent=4))
                 write_stig_counter(0)
@@ -5004,7 +5524,7 @@ def main():
                     print(json.dumps(build_fail_beam_off_response(), indent=4))
                     return
                 full_path = os.path.join(output_folder, npz_files[-1])
-                _, _, _, prev_jsons = load_features(full_path)
+                _, _, _, prev_jsons, _ = load_features(full_path)
                 response = cordConversion_normalized_to_real(prev_jsons, FOVO)
             print(json.dumps(response, indent=4))
             return

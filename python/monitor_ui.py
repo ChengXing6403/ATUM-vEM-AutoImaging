@@ -113,6 +113,8 @@ class PersistentMonitorUI:
         self.use_clahe_var = tk.BooleanVar()
         self.use_blur_var = tk.BooleanVar()
         self.translation_rotation_only_var = tk.BooleanVar()
+        self.row_flip_180_var = tk.BooleanVar()
+        self.auto_row_flip_var = tk.BooleanVar()
         self.enable_stitching_var = tk.BooleanVar()
         self.background_stitching_var = tk.BooleanVar()
         self.stitch_match_qa_var = tk.BooleanVar()
@@ -191,6 +193,24 @@ class PersistentMonitorUI:
             "autofocus_policy": "external_overview_only",
             "autofocus_roi_margin_um": 0.0,
             "translation_rotation_only": False,
+            "row_flip_180": False,
+            "auto_row_flip": True,
+            "match_max_rotation_delta_deg": 30.0,
+            "match_min_inliers": 8,
+            "match_min_inlier_ratio": 0.05,
+            "match_min_inside_fraction": 0.9,
+            "rotation_search_fallback": True,
+            "rotation_search_step_deg": 5,
+            "rotation_search_size": 512,
+            "rotation_search_min_response": 0.15,
+            "rotation_search_expect_flip_angles": True,
+            "rotation_search_angle_tolerance_deg": 35.0,
+            "overview_exposure_check": True,
+            "overview_exposure_min_ratio": 0.5,
+            "beam_on_at_section_start": True,
+            "beam_on_target_value": "On",
+            "reference_override_for_section": 0,
+            "reference_override_section": 0,
             "matching_mode": "roi_template",
             "full_overview_scale": 0.5,
             "max_match_features": 50000,
@@ -248,6 +268,8 @@ class PersistentMonitorUI:
             self.params["use_blur"] = self.use_blur_var.get()
             self.params["feature_detector"] = self.feature_detector_var.get()
             self.params["translation_rotation_only"] = self.translation_rotation_only_var.get()
+            self.params["row_flip_180"] = self.row_flip_180_var.get()
+            self.params["auto_row_flip"] = self.auto_row_flip_var.get()
             self.params["matching_mode"] = self.matching_mode_var.get()
             self.params["autofocus_policy"] = self.autofocus_policy_var.get()
             self.params["enable_stitching"] = self.enable_stitching_var.get()
@@ -384,6 +406,8 @@ class PersistentMonitorUI:
         self.use_clahe_var.set(bool(self.params.get("use_clahe", False)))
         self.use_blur_var.set(bool(self.params.get("use_blur", False)))
         self.translation_rotation_only_var.set(bool(self.params.get("translation_rotation_only", False)))
+        self.row_flip_180_var.set(bool(self.params.get("row_flip_180", False)))
+        self.auto_row_flip_var.set(bool(self.params.get("auto_row_flip", True)))
         self.enable_stitching_var.set(bool(self.params.get("enable_stitching", True)))
         self.background_stitching_var.set(bool(self.params.get("stitch_in_background", True)))
         self.stitch_match_qa_var.set(bool(self.params.get("stitch_match_qa", True)))
@@ -488,6 +512,90 @@ class PersistentMonitorUI:
         make_param_input(roi_frame, "FOV (μm)", "roi_fov")
         make_param_input(roi_frame, "Pixel Count", "roi_pixelcount")
         make_param_input(roi_frame, "Dwell Time (μs)", "roi_dwell")
+
+        # Snake-pattern wafer row orientation
+        row_flip_frame = make_section(right_controls, "Wafer Row Orientation (snake layout)")
+        ttk.Label(
+            row_flip_frame,
+            text="Row flips are handled automatically.\nNothing to click when you change rows.",
+            wraplength=290,
+            justify="left",
+            font=("TkDefaultFont", 9, "bold"),
+        ).pack(anchor="w", pady=(0, 4))
+
+        self.auto_row_flip_var.set(self.params.get("auto_row_flip", True))
+        ttk.Checkbutton(
+            row_flip_frame,
+            text="Auto-detect 180° row flip",
+            variable=self.auto_row_flip_var,
+        ).pack(anchor="w")
+        ttk.Label(
+            row_flip_frame,
+            text=(
+                "Every section is matched both upright and rotated 180°, and the "
+                "better-scoring result wins. If both fail, a rotation search sweeps all "
+                "angles and recovers the flip on its own. The orientation that is actually "
+                "detected is what gets recorded for the next section, so this stays correct "
+                "by itself across a whole snake wafer."
+            ),
+            wraplength=290,
+            justify="left",
+            foreground="gray30",
+        ).pack(anchor="w", pady=(1, 6))
+
+        self.row_flip_180_var.set(self.params.get("row_flip_180", False))
+        ttk.Checkbutton(
+            row_flip_frame,
+            text="Hint: try 180° first   (optional)",
+            variable=self.row_flip_180_var,
+        ).pack(anchor="w")
+        ttk.Label(
+            row_flip_frame,
+            text=(
+                "Only changes which orientation is tested first — a small speed saving on "
+                "reversed rows. A wrong hint cannot mis-align a section. Leave it alone if "
+                "unsure. Click Confirm to apply any change."
+            ),
+            wraplength=290,
+            justify="left",
+            foreground="gray30",
+        ).pack(anchor="w", pady=(1, 0))
+
+        # Manual alignment reference override
+        ref_frame = make_section(right_controls, "Alignment Reference Override")
+        ttk.Label(
+            ref_frame,
+            text=(
+                "Normally each section aligns to the most recent one. Use this to align "
+                "ONE section against a specific earlier section instead."
+            ),
+            wraplength=290,
+            justify="left",
+            foreground="gray30",
+        ).pack(anchor="w", pady=(0, 4))
+        make_param_input(ref_frame, "Apply to section #", "reference_override_for_section")
+        make_param_input(ref_frame, "Align against section #", "reference_override_section")
+        ttk.Label(
+            ref_frame,
+            text=(
+                "Example: to image section 71 but align it to section 29, enter 71 and 29. "
+                "Set both to 0 to disable.\n\n"
+                "It applies only to the section number you name, so a value left here cannot "
+                "silently re-point later sections. If the named reference has no saved "
+                "metadata, that section is refused rather than quietly aligned to something "
+                "else. Click Confirm to apply."
+            ),
+            wraplength=290,
+            justify="left",
+            foreground="gray30",
+        ).pack(anchor="w", pady=(2, 0))
+
+        # Match acceptance gates
+        gate_frame = make_section(right_controls, "Match Acceptance")
+        make_param_input(gate_frame, "Max ROI angle change (°)", "match_max_rotation_delta_deg")
+        make_param_input(gate_frame, "Min RANSAC inliers", "match_min_inliers")
+        make_param_input(gate_frame, "Min inlier ratio", "match_min_inlier_ratio")
+        make_param_input(gate_frame, "Min ROI inside overview", "match_min_inside_fraction")
 
         # Misc Settings
         misc_frame = make_section(right_controls, "Other Settings")
