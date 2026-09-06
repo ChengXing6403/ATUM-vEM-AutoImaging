@@ -1,6 +1,7 @@
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -194,7 +195,7 @@ class FullOverviewMatchingTests(unittest.TestCase):
         controller.UI_PARAMS = {"full_overview_scale": 0.5}
         logger = controller.Logger("matching.log", tempfile.gettempdir())
         try:
-            top_left, bottom_right, rotation, good = controller.full_overview_matching(
+            top_left, bottom_right, rotation, good, data = controller.full_overview_matching(
                 previous,
                 current,
                 previous_roi,
@@ -212,6 +213,7 @@ class FullOverviewMatchingTests(unittest.TestCase):
         self.assertAlmostEqual(bottom_right[0], 530.0, places=5)
         self.assertAlmostEqual(bottom_right[1], 380.0, places=5)
         self.assertAlmostEqual(rotation, 30.0, places=5)
+        self.assertEqual(data["Inlier Count"], 25)
 
 
 class ProjectStateTests(unittest.TestCase):
@@ -472,7 +474,11 @@ class StitchingTests(unittest.TestCase):
             self.assertIsNotNone(preview)
             self.assertEqual(preview.dtype, np.uint8)
             self.assertTrue(report["display_preview"]["display_only"])
-            self.assertEqual(report["display_preview"]["path"], str(display_preview))
+            # Windows may hand back an 8.3 short path for the temp dir, so compare resolved forms.
+            self.assertEqual(
+                os.path.realpath(report["display_preview"]["path"]),
+                os.path.realpath(str(display_preview)),
+            )
             before_preview_hash = hashlib.sha256(output.read_bytes()).hexdigest()
             manual_preview = folder / "manual_native_preview.png"
             manual_report = create_native_preview(output, manual_preview)

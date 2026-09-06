@@ -1,17 +1,49 @@
-# NBIF precision imaging
+# ATUM-vEM-AutoImaging
 
-Collaboration files for the development of precision imaging automation for NBIF. This repo
-contains:
+Automated serial-section volume electron microscopy acquisition for a Zeiss SEM, driven through
+the Atlas 5 / Rhodium orchestration stack.
 
-1. Copies of the Rhodium DMS gRPC proto files
-2. Python scripts and helper functions for working with image data stored in the rhodium DMS
+Sections collected on tape by an ATUM (Automated Tape-collecting Ultramicrotome) are mounted on a
+wafer in a snake (boustrophedon) layout. For each section the program acquires an overview,
+registers it against the previous section to locate the same region of interest, runs autofocus
+and stigmation, acquires a tiled high-resolution mosaic of that ROI, and queues the mosaic for
+stitching — unattended, for hundreds of sections in a row.
 
-## Folder structure
+Key capabilities:
 
-- library - supporting and reference files for us in development
-- library/protos - copies of the proto files for the Rhodium DMS gRPC server
-- python - all python development files
-- python/protos_py - auto-generated python wrappers for the gRPC proto files.  Generate this with `build_protos_2_py.bat`.
+- **ROI propagation between sections** by SIFT + FLANN + RANSAC similarity fit, with acceptance
+  gates on inlier count, inlier ratio, ROI-angle consistency, and ROI containment.
+- **Automatic snake-row handling.** Every section is matched in both orientations (as-is and
+  rotated 180 deg) and the better accepted result wins, so the 180 deg flip at each row turn is
+  handled without any operator action.
+- **Descriptor-free fallback.** When SIFT collapses on low-contrast, self-similar tissue across a
+  large rotation, a phase-correlation rotation search sweeps 0-360 deg and recovers the transform.
+- **Crash-safe, callback-driven design.** Rhodium starts a fresh Python process for every
+  callback, so all state lives in files and every step is idempotent and resumable.
+- **Monitoring UI** (`monitor_ui.py`) for parameters, live overview/match/ROI visualisation,
+  project switching, section rollback, and alignment-reference overrides.
+
+## Repository layout
+
+- `python/` - the acquisition program (see "Main modules" below)
+- `python/protos_py/` - auto-generated Python wrappers for the gRPC proto files. Regenerate with
+  `build_protos_2_py.bat` when the protos change.
+- `library/protos/` - copies of the proto files for the Rhodium DMS gRPC server
+- `library/schemas/` - JSON schemas and worked examples for the Rhodium granule messages
+- `tests/` - offline tests for the matching and imaging core
+
+## Main modules
+
+| File | Role |
+| --- | --- |
+| `stage_controller.py` | The controller. Rhodium invokes it once per callback; it drives stage moves, imaging settings, overview capture, ROI matching, autofocus/stigmation, and the tile loop. |
+| `monitor_ui.py` | Tk monitoring and control panel. Parameters, visualisation, projects, rollback. |
+| `project_management.py` | Project registry, per-section manifests, section numbering and state. |
+| `stitch_tiles.py` / `stitch_registration.py` | Mosaic stitching and tile-to-tile registration. |
+| `RoiIdentEllPoly.py` | ROI geometry, autofocus profiles, coordinate conversion and drawing. |
+| `RhDmsUtils.py` | gRPC helpers for the Rhodium DMS (vendor-supplied). |
+| `tiff_viewer.py` | Memory-mapped viewer for full-resolution stitched TIFFs. |
+| `fix_imports.py` | `sys.path` shim so `protos_py` resolves from any working directory. |
 
 ## Setup
 
