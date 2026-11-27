@@ -41,6 +41,7 @@ Key capabilities:
 | `project_management.py` | Project registry, per-section manifests, section numbering and state. |
 | `stitch_tiles.py` / `stitch_registration.py` | Mosaic stitching and tile-to-tile registration. |
 | `RoiIdentEllPoly.py` | ROI geometry, autofocus profiles, coordinate conversion and drawing. |
+| `section_metrics.py` | Per-section performance metrics: recording, CSV table, backfill and trend figure. |
 | `RhDmsUtils.py` | gRPC helpers for the Rhodium DMS (vendor-supplied). |
 | `tiff_viewer.py` | Memory-mapped viewer for full-resolution stitched TIFFs. |
 | `fix_imports.py` | `sys.path` shim so `protos_py` resolves from any working directory. |
@@ -82,6 +83,9 @@ Key project paths are:
 - `stitched/section_NNNNN_preview.png`: native-viewable, display-only stitch preview.
 - `state/sections/`: authoritative section progress for non-legacy projects.
 - `logs/logs.txt` and `state/events.jsonl`: detailed run and tile-transition logs.
+- `logs/stitch_section_NNNNN.log`: output of the background stitch worker for section N.
+- `metrics/section_metrics.jsonl` and `metrics/section_metrics.csv`: per-section ROI-tracing,
+  autofocus, tile and stitching metrics (see "Performance metrics").
 
 ## ROI and external autofocus selection
 
@@ -122,8 +126,9 @@ the last tile centre; there is no hidden return move.
 limit. Horizontal and vertical overlap are independently selected in the monitor and expressed as
 percentages of tile width and tile height respectively (10% defaults).
 
-All tile commands use one common ROI angle. Returned DMS rasters are saved unchanged, including
-the black filler around rotated rectangular scans; the old acquired-image straightening outputs
+All tile commands use one common ROI angle. Returned DMS rasters are saved without resampling,
+including the black filler around rotated rectangular scans (only the contrast may be inverted, see
+"Image polarity" below); the old acquired-image straightening outputs
 and monitor option have been removed. A journal records the expected move/image callback, run UUID,
 tile index, image ID, target and actual stage positions, checksum, and saved path. A tile advances
 only after its unique image is safely written. On restart, already journaled files are skipped and
@@ -131,6 +136,96 @@ the first incomplete tile is selected; unexpected or duplicate callbacks pause t
 review/rollback instead of silently changing tile order. Section acquisition settings are also
 snapshotted, so changing monitor parameters between Rhodium callbacks cannot change later tiles in
 the active section.
+
+## Image polarity
+
+Everything the program saves or shows uses the inverted EM view: bright, featureless substrate
+around darker sections. The microscope sometimes delivers images uninverted (dark substrate, bright
+tissue), so every image is checked and inverted when needed before it is written.
+
+- **Overviews.** Bare substrate is the smoothest part of an overview and tissue the most textured,
+  whatever the contrast, so their relative brightness tells whether the grab is inverted. Because
+  `overview_N.tif` is normalized before matching, every template, match/bbox image, AF QA overlay
+  and monitor view follows. Frames that cannot be judged (no visible substrate, a flat beam-off
+  frame) reuse the last confident decision, and a failed match is retried with the opposite
+  polarity. Reference overviews stored uninverted are flipped together with their ROI template.
+- **ROI tiles.** Each tile is resampled to the overview's pixel size and correlated against the
+  section's normalized overview: the same contrast gives a strong positive peak, an inverted tile a
+  strong negative one. Ambiguous tiles follow the section's overview decision. Only the scanned
+  content is inverted; the filler around rotated scans stays black. Mosaics and stitches are built
+  from these tiles.
+
+`overview_polarity` (monitor: "EM image polarity") is `auto` by default; `as_grabbed` and `invert`
+force a fixed choice. Decisions are logged, recorded per section (`overview_inverted_from_grab`)
+and per tile in `tile_manifest.json` (`inverted_from_grab`, `polarity_evidence`).
+
+## Performance metrics
+
+Every section's ROI tracing, autofocus, tile quality and stitching performance is recorded in
+machine-readable form, so trends across a run can be plotted directly.
+
+- `<project>/metrics/section_metrics.jsonl`: append-only records written live by the controller
+  and the stitch worker (one JSON object per line, with `section_number` and `stage`). Each
+  record is also echoed to `logs/logs.txt` (or the stitch log) as a `METRICS [stage] section=N:`
+  line.
+- `<project>/metrics/section_metrics.csv`: one row per section, rebuilt automatically when a
+  section completes or is skipped and when its stitch finishes. If the CSV is open in Excel
+  it cannot be replaced; the JSONL is unaffected and the CSV is rebuilt next time.
+- `<project>/metrics/section_metrics.png`: optional quick-look trend figure.
+
+```powershell
+# Rebuild the CSV (and the figure) for the active project.
+python python\section_metrics.py --plot
+
+# Sections acquired before metrics existed: reconstruct from logs.txt, the saved ROI crops,
+# the metadata files and the stitch reports. Sections that already have records are skipped.
+python python\section_metrics.py --project "<id, name or folder>" --backfill --plot
+
+# Also measure tile sharpness for existing tiles (reads every tile TIFF; slow).
+python python\section_metrics.py --backfill --tile-focus
+```
+
+A rollback moves the metrics of the rolled-back sections into the same trash folder.
+`metrics_tile_focus` (default on) controls the live per-tile sharpness measurement, which
+takes about 1 s per 8k x 8k tile.
+
+CSV columns (prefixes: `roi_` ROI tracing, `af_`/`stig_` autofocus/autostigmation, `tile_`
+tile quality, `stitch_` stitching):
+
+| Column | Meaning |
+| --- | --- |
+| `status`, `status_detail` | Section outcome from the section manifest (`complete`, `skipped`, `failed`) and reason. |
+| `acquisition_min`, `cycle_min` | Prepared-to-complete time; time since the previous completed section (throughput). |
+| `roi_status`, `roi_method` | `accepted`/`failed`/`manual_selection`; `descriptor`, `rotation_search`, or `descriptor_confirmed_by_rotation_search`. |
+| `roi_reference_section`, `roi_lookback_depth` | Section the ROI was traced from; 0 = the previous section, >0 = an older one was needed. |
+| `roi_flip_180`, `roi_row_flip_autocorrected` | Snake-row 180 deg flip used; whether it overrode the declared row setting. |
+| `roi_keypoints_*`, `roi_matches`, `roi_inliers`, `roi_inlier_ratio` | Feature counts, ratio-test matches, RANSAC inliers and inlier fraction. |
+| `roi_inlier_rmse_px` | RMS reprojection error of the inliers under the final rotation+translation model (overview px). |
+| `roi_phase_response` | Phase-correlation peak of the residual-shift check (rotation-search fallback reports its own response here). |
+| `roi_center_x_um`, `roi_center_y_um`, `roi_rotation_deg` | ROI centre relative to the overview centre and ROI angle. |
+| `roi_center_shift_um`, `roi_rotation_change_deg` | How far the ROI moved/turned in the overview frame since the last traced section (section placement variation the tracing absorbed). The rotation is reported modulo 180 deg. |
+| `roi_row_turned_180` | The section is turned ~180 deg relative to the previous one (snake-row turn); expected, not an error. |
+| `roi_residual_shift_px`, `roi_residual_shift_um`, `roi_residual_rotation_deg` | Rigid misalignment remaining between the new ROI crop and the reference section's ROI crop (rotation search plus phase correlation, independent of the matcher): the ROI tracing error. Rotation precision is about 0.2 deg. |
+| `roi_residual_reliable` | False when the phase-correlation peak is below 0.1: the two crops share too little fine structure for a shift to be measured, so the shift is not an error estimate. Excluded from the trend figure. |
+| `roi_crop_ncc`, `roi_crop_ncc_detrended`, `roi_crop_ssim` | Image similarity of the two crops. Brightness gradients (charging), debris and folds lower these even when tracing is exact, so they are not alignment errors; the detrended NCC removes slow gradients first. |
+| `roi_match_time_s` | Wall time of the matching step. |
+| `roi_overview_inverted`, `roi_exposure_*_ratio` | Overview polarity decision; brightness/contrast relative to the previous overview. |
+| `af_status`, `af_attempts`, `af_duration_s` | Final autofocus result (`success`/`failed` as reported by the instrument), command count including the host retry, duration of the last attempt. `stig_*` is the same for AutoStig. |
+| `tile_focus_lapvar_*` | Variance of the Laplacian of each tile after a 1 px Gaussian (0-255 scale): mean, minimum and coefficient of variation across the section's tiles. |
+| `tile_focus_lapvar_norm_*`, `tile_focus_brenner_norm_mean` | Laplacian variance and Brenner gradient divided by intensity variance: contrast-independent sharpness. |
+| `tile_intensity_mean`, `tile_contrast_std_mean`, `tile_content_fraction_mean` | Tile brightness, contrast, and fraction of the raster that is scanned content. |
+| `tile_stage_error_um_*`, `tile_time_s_mean` | Reported-vs-target stage position per tile; move-request-to-saved time per tile. |
+| `stitch_pairs_attempted`/`_accepted`, `stitch_acceptance_rate` | Tile pairs registered and how many passed. |
+| `stitch_matches_min`/`_median`, `stitch_inlier_error_px_*` | Agreeing feature matches per pair and their spread (px). |
+| `stitch_correction_px_*`, `stitch_correction_um_*` | How far registration moved tiles from their stage-reported positions. |
+| `stitch_seam_ncc_nominal_mean`, `stitch_seam_ncc_mean`, `stitch_seam_ncc_min` | Overlap correlation of neighbouring tiles at the stage-only placement and at the final placement. |
+| `stitch_time_s` | Stitch duration. |
+
+Tile sharpness is measured only over scanned content: the zero filler around a rotated scan is
+the zero region connected to the raster border, so dark (zero-valued) tissue is kept. The
+instrument reports only success/failure for autofocus, not a focus value, so tile sharpness is
+the quantitative measure of focus quality. Backfilled records carry `source=backfill`; sections
+whose tiles were deleted have no tile sharpness.
 
 ## Position-aware stitching
 

@@ -1255,6 +1255,28 @@ def _finish_job(job_path: Path, status: str, report=None, error=None) -> None:
         traceback.print_exc()
 
 
+def _record_job_metrics(job_path: Path, report=None, error=None) -> None:
+    """Add this stitch to the project's per-section metrics (controller jobs only)."""
+    try:
+        import section_metrics
+
+        with job_path.open("r", encoding="utf-8") as stream:
+            job = json.load(stream)
+        project_root = job_path.parent.parent.parent  # <root>/stitch_jobs/pending/<job>
+        if not (project_root / "project.json").exists():
+            return
+        section = int(job["section_number"])
+        if report is not None:
+            fields = section_metrics.stitch_metrics_from_report(report)
+        else:
+            fields = {"status": "failed", "error": str(error)}
+        if section_metrics.record(project_root, section, "stitch", **fields) is not None:
+            print(f"METRICS [stitch] section={section}: {section_metrics.summary_text(fields)}")
+        section_metrics.refresh_csv(project_root)
+    except Exception:
+        traceback.print_exc()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", help="Project root containing Aquired_ROI and stitched")
@@ -1470,10 +1492,12 @@ def main(argv=None) -> int:
         )
         print(json.dumps(report, indent=2))
         if job_path:
+            _record_job_metrics(job_path, report=report)
             _finish_job(job_path, "complete", report=report)
         return 0
     except Exception as exc:
         if job_path:
+            _record_job_metrics(job_path, error=exc)
             _finish_job(job_path, "failed", error=exc)
         print(f"Stitching failed: {exc}")
         traceback.print_exc()

@@ -155,6 +155,59 @@ def _qa_image(
     return result
 
 
+def seam_inputs(gray: np.ndarray, scale: float) -> tuple[np.ndarray, np.ndarray]:
+    """Downsampled tile plus its scanned-content mask, for seam correlation."""
+    from section_metrics import content_mask
+
+    scale = float(np.clip(scale, 0.05, 1.0))
+    small = gray if scale >= 1.0 else cv2.resize(
+        gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA
+    )
+    return small, content_mask(small, block=8, erode_blocks=1)
+
+
+def overlap_ncc(
+    reference: tuple[np.ndarray, np.ndarray],
+    moving: tuple[np.ndarray, np.ndarray],
+    dx: float,
+    dy: float,
+    scale: float,
+    min_pixels: int = 400,
+) -> tuple[float | None, int]:
+    """Seam quality: zero-mean NCC of two tiles where they overlap at offset (dx, dy).
+
+    ``reference``/``moving`` come from :func:`seam_inputs` at ``scale``; (dx, dy) is the
+    moving tile's origin in full-resolution reference-tile pixels. Only scanned content
+    of both tiles is compared (the black filler around rotated scans is excluded; dark
+    tissue is not). Returns (ncc, overlap pixels at full resolution); ncc is None when
+    the shared content is too small to judge.
+    """
+    (ref_img, ref_mask), (mov_img, mov_mask) = reference, moving
+    scale = float(np.clip(scale, 0.05, 1.0))
+    rh, rw = ref_img.shape[:2]
+    mh, mw = mov_img.shape[:2]
+    ix, iy = int(round(dx * scale)), int(round(dy * scale))
+    x0, y0 = max(0, ix), max(0, iy)
+    x1, y1 = min(rw, ix + mw), min(rh, iy + mh)
+    if x1 <= x0 or y1 <= y0:
+        return None, 0
+    ref = ref_img[y0:y1, x0:x1]
+    mov = mov_img[y0 - iy:y1 - iy, x0 - ix:x1 - ix]
+    valid = ref_mask[y0:y1, x0:x1] & mov_mask[y0 - iy:y1 - iy, x0 - ix:x1 - ix]
+    count = int(np.count_nonzero(valid))
+    full_count = int(round(count / (scale * scale)))
+    if count < min_pixels:
+        return None, full_count
+    a = ref[valid].astype(np.float64)
+    b = mov[valid].astype(np.float64)
+    a -= a.mean()
+    b -= b.mean()
+    denom = float(np.sqrt(np.dot(a, a) * np.dot(b, b)))
+    if denom <= 0:
+        return None, full_count
+    return float(np.dot(a, b) / denom), full_count
+
+
 def register_pair(
     reference_image: np.ndarray,
     moving_image: np.ndarray,
@@ -280,6 +333,28 @@ def register_pair(
     diagnostics["reason"] = reason
 
     measured = diagnostics.get("measured_delta_px")
+    # Seam quality at the stage-only placement and at the placement actually used (a
+    # rejected pair falls back to the stage placement).
+    try:
+        reference_seam = seam_inputs(reference_gray_full, registration_scale)
+        moving_seam = seam_inputs(moving_gray_full, registration_scale)
+        nominal_ncc, overlap_px = overlap_ncc(
+            reference_seam, moving_seam, nominal_dx, nominal_dy, registration_scale
+        )
+        final_ncc = nominal_ncc
+        if measured:
+            final_ncc, overlap_px = overlap_ncc(
+                reference_seam, moving_seam, measured[0], measured[1], registration_scale
+            )
+        diagnostics.update(
+            {
+                "seam_ncc_nominal": nominal_ncc,
+                "seam_ncc_final": final_ncc,
+                "seam_overlap_px": overlap_px,
+            }
+        )
+    except Exception as exc:  # metrics must never fail a stitch
+        diagnostics["seam_ncc_error"] = str(exc)
     qa_lines = [
         f"{detector.upper()} / {overlap_mode}: {diagnostics['status'].upper()}",
         f"features={len(reference_keypoints)}/{len(moving_keypoints)}  ratio={len(good_matches)}  accepted={len(accepted_matches)}",

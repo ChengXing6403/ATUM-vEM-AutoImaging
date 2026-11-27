@@ -463,15 +463,8 @@ def rollback_candidates(project: ProjectPaths, section_number: int) -> list[str]
     return sorted(set(candidates))
 
 
-def rollback_from_section(project: ProjectPaths, section_number: int) -> dict:
-    """Recoverably remove section N and later, then reset transient state."""
-    section_number = int(section_number)
-    if section_number < 1:
-        raise ValueError("Rollback section must be at least 1")
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    destination = (project.trash / f"rollback_from_{section_number:05d}_{timestamp}").resolve()
-    destination.mkdir(parents=True, exist_ok=False)
-
+def _move_section_artifacts(project: ProjectPaths, section_number: int, destination: Path) -> list:
+    """Move every artifact of section N and later (and their metrics) into destination."""
     moved = []
     roots = (
         project.overview,
@@ -510,6 +503,32 @@ def rollback_from_section(project: ProjectPaths, section_number: int) -> dict:
                 folder.rmdir()
             except OSError:
                 pass
+
+    # Metrics of removed sections go to the same trash folder, so a re-acquired
+    # section never mixes old and new measurements.
+    from section_metrics import JSONL_NAME, METRICS_DIRNAME, csv_path, purge_sections_from
+
+    if purge_sections_from(project.root, section_number, destination):
+        moved.append(f"{METRICS_DIRNAME}/{JSONL_NAME} (records for sections >= {section_number})")
+        stale_csv = csv_path(project.root)
+        if stale_csv.exists():
+            try:
+                stale_csv.unlink()
+            except OSError:
+                pass
+    return moved
+
+
+def rollback_from_section(project: ProjectPaths, section_number: int) -> dict:
+    """Recoverably remove section N and later, then reset transient state."""
+    section_number = int(section_number)
+    if section_number < 1:
+        raise ValueError("Rollback section must be at least 1")
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    destination = (project.trash / f"rollback_from_{section_number:05d}_{timestamp}").resolve()
+    destination.mkdir(parents=True, exist_ok=False)
+
+    moved = _move_section_artifacts(project, section_number, destination)
 
     transient_names = (
         "tile_state.json",
@@ -554,6 +573,46 @@ def rollback_from_section(project: ProjectPaths, section_number: int) -> dict:
         "next_section": next_section_number(project),
     }
     _atomic_json(destination / "rollback_report.json", report)
+    return report
+
+
+def discard_interrupted_section(project: ProjectPaths, section_number: int) -> dict:
+    """
+    Recoverably remove the leftovers of section N (and any later stragglers) when the
+    microscope restarts that section after an interruption, e.g. a callback that never
+    returned.  Unlike a rollback it is run inside a live sequence, so the stage position
+    written by this section's start callback, the counters and the shutdown flag are kept;
+    only the stale section context and tile journal are reset.
+    """
+    section_number = int(section_number)
+    if section_number < 1:
+        raise ValueError("Section must be at least 1")
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    destination = (project.trash / f"interrupted_{section_number:05d}_{timestamp}").resolve()
+    destination.mkdir(parents=True, exist_ok=False)
+
+    moved = _move_section_artifacts(project, section_number, destination)
+    for name in ("tile_state.json", "section_context.json"):
+        source = project.state_file(name)
+        if source.exists():
+            target = destination / "state" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(source), str(target))
+            moved.append(source.relative_to(project.root).as_posix())
+    _atomic_json(project.state_file("tile_state.json"), {"schema_version": 2, "active": False})
+    _atomic_json(project.state_file("section_context.json"), {"active": False})
+
+    report = {
+        "schema_version": 1,
+        "project_id": project.project_id,
+        "project_name": project.name,
+        "discarded_interrupted_section": section_number,
+        "created": _now(),
+        "trash_path": str(destination),
+        "moved_count": len(moved),
+        "moved": sorted(moved),
+    }
+    _atomic_json(destination / "discard_report.json", report)
     return report
 
 

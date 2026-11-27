@@ -33,9 +33,11 @@ from project_management import (
     STITCH_DEFAULTS_VERSION,
     ProjectManager,
     apply_acquisition_stitch_defaults,
+    discard_interrupted_section,
     next_section_number as next_project_section_number,
     write_section_manifest,
 )
+import section_metrics
 import itertools
 
 G_CLIENT_ID = Rh.GenerateNewClientId()
@@ -95,6 +97,7 @@ pre_overview_reposition_state_path = ""
 autofocus_region_path = ""
 section_context_path = ""
 event_journal_path = ""
+overview_polarity_path = ""
 bboxes_folder = ""
 matches_folder = ""
 qa_folder = ""
@@ -108,8 +111,13 @@ FEATURE_DETECTOR = "FAST_BRIEF"
 
 # Microscope Communication
 
-def generate_run_af_json(jsons_geo=None, logger=None):
-    """Build the explicit AF command from the external overview selection."""
+def generate_run_af_json(jsons_geo=None, logger=None, half_range_m=None, step_m=None):
+    """
+    Build the explicit AF command from the external overview selection.  half_range_m and
+    step_m override the configured search (see plan_autofocus); None keeps af_half_range/af_step.
+    """
+    half_range_m = float(HALF_RANGE_VAL if half_range_m is None else half_range_m)
+    step_m = float(STEP_SIZE if step_m is None else step_m)
     af_rect = (
         None if USE_CENTERED_OVERVIEW_AUTOFOCUS
         else autofocus_rectangle_real(jsons_geo, logger=logger)
@@ -161,7 +169,8 @@ def generate_run_af_json(jsons_geo=None, logger=None):
             "Issuing autofocus command: "
             f"offset=({af_x_m * 1e6:.3f}, {af_y_m * 1e6:.3f}) um, "
             f"area={af_w_m * 1e6:.3f}x{af_h_m * 1e6:.3f} um, "
-            f"rotation={af_rot:.2f} deg, beam FOV={af_fov_m * 1e6:.3f} um.",
+            f"rotation={af_rot:.2f} deg, beam FOV={af_fov_m * 1e6:.3f} um, "
+            f"search +/-{half_range_m * 1e6:.1f} um in {step_m * 1e6:.1f} um steps.",
             level="INFO",
         )
         logger.log(
@@ -197,8 +206,8 @@ def generate_run_af_json(jsons_geo=None, logger=None):
                 "Apply": True,
                 "AutofocusSettings": {
                     "MaxAttempts": MAX_ATTEMPTS,
-                    "HalfRange": {"Unit": "m", "Value": HALF_RANGE_VAL},
-                    "Step": {"Unit": "m", "Value": STEP_SIZE},
+                    "HalfRange": {"Unit": "m", "Value": half_range_m},
+                    "Step": {"Unit": "m", "Value": step_m},
                     "Mode": "Explicit"
                 }
             }
@@ -620,6 +629,26 @@ def load_params_from_ui_format(params_path):
         "rotation_search_angle_tolerance_deg": 35.0,
         "overview_exposure_check": True,
         "overview_exposure_min_ratio": 0.5,
+        "overview_polarity": "auto",  # ["auto", "as_grabbed", "invert"]
+        "overview_polarity_min_confidence": 0.1,
+        "af_host_retry": True,
+        "af_retry_max_duration_s": 120.0,
+        "hung_command_memory_hours": 72.0,
+        "skip_af_after_hang": False,
+        "af_adaptive_range": True,
+        "af_reference_sections": 5,
+        "af_drift_margin": 1.5,
+        "af_max_half_range_um": 30.0,
+        "af_min_sharpness_ratio": 0.65,
+        "af_max_stig_delta_pct": 1.5,
+        "af_coarse_half_range_um": 120.0,
+        "af_coarse_step_um": 15.0,
+        "instrument_callback_warn_minutes": 3.0,
+        "tile_polarity_min_correlation": 0.5,
+        "tile_polarity_min_margin": 0.15,
+        "tile_polarity_work_um_per_px": 0.5,
+        # Per-tile sharpness for metrics/section_metrics.* (about 1 s per 8k x 8k tile).
+        "metrics_tile_focus": True,
         "beam_on_at_section_start": True,
         "beam_on_target_value": "On",
         "reference_override_for_section": 0,
@@ -1276,6 +1305,321 @@ def get_metrics(name, true_top_left, true_bottom_right, curr_top_left, curr_bott
     return (correct_matches, incorrect_matches, matches_used)
 
 
+def ransac_inlier_rmse_px(M, src_pts, dst_pts, inliers):
+    """RMS reprojection error of the RANSAC inliers under the final affine, in pixels."""
+    try:
+        if M is None or inliers is None:
+            return None
+        keep = np.asarray(inliers).ravel().astype(bool)
+        if not keep.any():
+            return None
+        src = np.asarray(src_pts, dtype=np.float64).reshape(-1, 2)[keep]
+        dst = np.asarray(dst_pts, dtype=np.float64).reshape(-1, 2)[keep]
+        projected = src @ np.asarray(M, dtype=np.float64)[:, :2].T + np.asarray(M, dtype=np.float64)[:, 2]
+        return float(np.sqrt(np.mean(np.sum((projected - dst) ** 2, axis=1))))
+    except Exception:
+        return None
+
+
+def match_statistics(data):
+    """Plain-number summary of a matcher's ``data`` dict for the metrics record."""
+    if not isinstance(data, dict):
+        return {}
+    stats = {}
+    for key, name in (
+        ("Template Key Points", "keypoints_template"),
+        ("Overview Key Points", "keypoints_overview"),
+        ("Matches", "matches"),
+    ):
+        try:
+            if data.get(key) is not None:
+                stats[name] = int(len(data[key]))
+        except TypeError:
+            pass
+    for key, name, cast in (
+        ("Inlier Count", "inliers", int),
+        ("Inlier Ratio", "inlier_ratio", float),
+        ("Inlier RMSE px", "inlier_rmse_px", float),
+        ("Phase Response", "phase_response", float),
+    ):
+        if data.get(key) is not None:
+            stats[name] = cast(data[key])
+    if data.get("Feature Detector"):
+        stats["detector"] = str(data["Feature Detector"])
+    return stats
+
+
+def record_metrics(section_number, stage, logger=None, **fields):
+    """Append a per-section metrics record and echo it to logs.txt. Never raises."""
+    if ACTIVE_PROJECT is None:
+        return None
+    entry = section_metrics.record(ACTIVE_PROJECT.root, section_number, stage, **fields)
+    if logger is not None:
+        if entry is None:
+            logger.log(f"Could not write {stage} metrics for section {section_number}.", level="WARN")
+        else:
+            logger.log(
+                f"METRICS [{stage}] section={int(section_number)}: "
+                f"{section_metrics.summary_text(fields)}",
+                level="INFO",
+            )
+    return entry
+
+
+def refresh_metrics_table(logger=None):
+    """Rebuild metrics/section_metrics.csv for the active project (best effort)."""
+    if ACTIVE_PROJECT is None:
+        return None
+    return section_metrics.refresh_csv(ACTIVE_PROJECT.root, logger)
+
+
+def mark_section_context_time(key):
+    """Stamp when a command was issued, so its callback can report a duration."""
+    context = read_section_context()
+    if isinstance(context, dict):
+        context[key] = datetime.now().isoformat()
+        write_section_context(context)
+
+
+def _pending_command_path():
+    return str(ACTIVE_PROJECT.state_file("pending_instrument_command.json")) if ACTIVE_PROJECT else ""
+
+
+def record_instrument_command(operation, section_number, response):
+    """
+    Remember an AutoFocus/AutoStig command until its callback arrives.  Rhodium has no
+    timeout or abort for these steps, so a command still recorded when the section is
+    restarted is the only evidence that the instrument hung on it.
+    """
+    if operation not in response or not _pending_command_path():
+        return
+    write_json_atomic(_pending_command_path(), {
+        "active": True,
+        "operation": operation,
+        "section_number": int(section_number),
+        "issued_at": datetime.now().isoformat(),
+    })
+
+
+def clear_instrument_command():
+    if _pending_command_path():
+        write_json_atomic(_pending_command_path(), {"active": False})
+
+
+def unanswered_instrument_command(section_number):
+    """The AutoFocus/AutoStig command this section never got a callback for, or None."""
+    try:
+        with open(_pending_command_path(), "r") as f:
+            pending = json.load(f)
+        if not (isinstance(pending, dict) and pending.get("active")):
+            return None
+        if int(pending.get("section_number", -1)) != int(section_number):
+            return None
+        age_h = (datetime.now() - datetime.fromisoformat(pending["issued_at"])).total_seconds() / 3600.0
+        max_age_h = float(UI_PARAMS.get("hung_command_memory_hours", 72.0))
+        return pending if age_h <= max_age_h else None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def _find_metadata_value(node, key):
+    if isinstance(node, dict):
+        if key in node:
+            return node[key]
+        for value in node.values():
+            found = _find_metadata_value(value, key)
+            if found is not None:
+                return found
+    elif isinstance(node, list):
+        for value in node:
+            found = _find_metadata_value(value, key)
+            if found is not None:
+                return found
+    return None
+
+
+def read_beam_state_from_dms(image_id, logger):
+    """Working distance (m) and stigmation (%) Atlas recorded with an image, or None."""
+    if not image_id:
+        return None
+    try:
+        with Rh.Open_gRPC_connection_to_DMS() as dms_channel:
+            dms_stub = Rh.RhodiumDataModel_grpc.ModelManagementStub(dms_channel)
+            element = dms_stub.GetElement(
+                Rh.RhodiumAcquisition.BasicIdentifier(client_id=G_CLIENT_ID, id=str(image_id))
+            )
+        meta = json.loads(element.json_metadata)
+        focus = _find_metadata_value(meta, "Focus")
+        stig = _find_metadata_value(meta, "Stig") or {}
+        wd_m = float(focus["Value"] if isinstance(focus, dict) else focus)
+        stig_x = stig.get("X", stig.get("x"))
+        stig_y = stig.get("Y", stig.get("y"))
+        stig_x = float(stig_x["Value"] if isinstance(stig_x, dict) else stig_x)
+        stig_y = float(stig_y["Value"] if isinstance(stig_y, dict) else stig_y)
+        return {"wd_m": wd_m, "stig_x": stig_x, "stig_y": stig_y}
+    except Exception as exc:
+        logger.log(f"Could not read working distance/stig from DMS image {image_id}: {exc}", level="WARN")
+        return None
+
+
+def overview_sharpness(image):
+    """
+    Fine-detail score of an overview's tissue: Laplacian variance of the textured half of
+    the frame, normalized by the intensity range so brightness/contrast changes cancel.
+    A defocused or astigmatic overview scores clearly below its neighbours.
+    """
+    gray = to_gray(np.asarray(image)).astype(np.float32)
+    lo, hi = np.percentile(gray, [1, 99])
+    spread = max(float(hi - lo), 1e-6)
+    mean = cv2.blur(gray, (25, 25))
+    local_std = np.sqrt(np.maximum(cv2.blur(gray * gray, (25, 25)) - mean * mean, 0.0))
+    tissue = local_std > np.percentile(local_std, 50)
+    lap = cv2.Laplacian(cv2.GaussianBlur(gray, (0, 0), 1.0), cv2.CV_32F)
+    return float(lap[tissue].var()) / (spread * spread) * 1e4
+
+
+def _focus_history_path():
+    return str(ACTIVE_PROJECT.state_file("focus_history.json")) if ACTIVE_PROJECT else ""
+
+
+def read_focus_history():
+    try:
+        with open(_focus_history_path(), "r") as f:
+            value = json.load(f)
+        return [r for r in value.get("sections", []) if isinstance(r, dict)]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+
+
+def write_focus_history(records):
+    if _focus_history_path():
+        write_json_atomic(_focus_history_path(), {
+            "schema_version": 1,
+            "sections": sorted(records, key=lambda r: int(r["section_number"]))[-200:],
+        })
+
+
+def write_focus_alert(section_number, message):
+    if ACTIVE_PROJECT is not None:
+        write_json_atomic(str(ACTIVE_PROJECT.state_file("focus_alert.json")), {
+            "active": bool(message),
+            "section_number": int(section_number),
+            "message": message,
+            "created": datetime.now().isoformat(),
+        })
+
+
+def plan_autofocus(section_number, image_id, overview_path, logger):
+    """
+    Choose this section's AF search from the previous sections' focus history.
+
+    The column keeps its focus between sections, so AF always starts where the previous
+    section ended; what varies is how far the surface moves per section.  The normal search
+    is sized from that recent movement.  When the overview is clearly blurrier than its
+    neighbours or the stigmation is far from theirs, the column state was lost (e.g. after
+    an interrupted AF), so a wide coarse search is used, AutoStig is forced, and the
+    operator is warned.  Returns {"half_range_m", "step_m", "mode", "force_autostig", ...}.
+    """
+    plan = {
+        "half_range_m": float(HALF_RANGE_VAL), "step_m": float(STEP_SIZE),
+        "mode": "default", "force_autostig": False, "reasons": [],
+    }
+    if not bool(UI_PARAMS.get("af_adaptive_range", True)):
+        return plan
+
+    beam = read_beam_state_from_dms(image_id, logger) or {}
+    try:
+        sharpness = overview_sharpness(cv2.imread(str(overview_path), cv2.IMREAD_GRAYSCALE))
+    except Exception:
+        sharpness = None
+    current = {"section_number": int(section_number), "sharpness": sharpness,
+               "recorded_at": datetime.now().isoformat(), **beam}
+    history = [r for r in read_focus_history() if int(r["section_number"]) != int(section_number)]
+    reference = [r for r in history if int(r["section_number"]) < int(section_number)
+                 and not r.get("off_reference")][-int(UI_PARAMS.get("af_reference_sections", 5)):]
+
+    if len(reference) >= 2:
+        wds = [r["wd_m"] for r in reference if r.get("wd_m") is not None]
+        steps = [abs(b - a) for a, b in zip(wds, wds[1:])]
+        typical_um = float(np.median(steps)) * 1e6 if steps else 0.0
+        min_hr_um = float(HALF_RANGE_VAL) * 1e6
+        max_hr_um = float(UI_PARAMS.get("af_max_half_range_um", 30.0))
+        half_range_um = float(np.clip(
+            float(UI_PARAMS.get("af_drift_margin", 1.5)) * typical_um, min_hr_um, max_hr_um
+        ))
+        plan.update(mode="reference", half_range_m=half_range_um * 1e-6,
+                    step_m=max(float(STEP_SIZE), half_range_um * 1e-6 / 4.0))
+        plan["typical_wd_step_um"] = typical_um
+
+        sharp_ref = [r["sharpness"] for r in reference if r.get("sharpness")]
+        if sharpness and sharp_ref:
+            ratio = sharpness / float(np.median(sharp_ref))
+            plan["sharpness_ratio"] = ratio
+            if ratio < float(UI_PARAMS.get("af_min_sharpness_ratio", 0.65)):
+                plan["reasons"].append(
+                    f"overview sharpness is {ratio:.0%} of the previous sections'"
+                )
+        stig_ref = [(r["stig_x"], r["stig_y"]) for r in reference if r.get("stig_x") is not None]
+        if beam.get("stig_x") is not None and stig_ref:
+            ref_x, ref_y = np.median(np.array(stig_ref), axis=0)
+            delta = max(abs(beam["stig_x"] - ref_x), abs(beam["stig_y"] - ref_y))
+            if delta > float(UI_PARAMS.get("af_max_stig_delta_pct", 1.5)):
+                plan["force_autostig"] = True
+                plan["reasons"].append(
+                    f"stigmation ({beam['stig_x']:+.2f}, {beam['stig_y']:+.2f})% is {delta:.1f}% "
+                    f"from the previous sections' ({ref_x:+.2f}, {ref_y:+.2f})%"
+                )
+        if beam.get("wd_m") is not None and wds:
+            plan["wd_change_um"] = (beam["wd_m"] - wds[-1]) * 1e6
+
+    if plan["reasons"]:
+        plan.update(
+            mode="coarse",
+            half_range_m=float(UI_PARAMS.get("af_coarse_half_range_um", 120.0)) * 1e-6,
+            step_m=float(UI_PARAMS.get("af_coarse_step_um", 15.0)) * 1e-6,
+            force_autostig=True,
+        )
+        last = reference[-1]
+        message = (
+            f"Section {section_number}: column state differs from the previous sections ("
+            + "; ".join(plan["reasons"]) + "). Using a wide AF search and forcing AutoStig. "
+            f"Reference (section {last['section_number']}): WD "
+            f"{(last.get('wd_m') or float('nan')) * 1e3:.4f} mm, stig "
+            f"({(last.get('stig_x') or float('nan')):+.2f}, "
+            f"{(last.get('stig_y') or float('nan')):+.2f})%."
+        )
+        logger.log(message, level="WARN")
+        write_focus_alert(section_number, message)
+    else:
+        write_focus_alert(section_number, "")
+
+    current["off_reference"] = bool(plan["reasons"])
+    write_focus_history(history + [current])
+    wd_text = f"{beam['wd_m'] * 1e3:.4f} mm" if beam.get("wd_m") is not None else "unknown"
+    logger.log(
+        f"AF plan for section {section_number}: {plan['mode']} search "
+        f"+/-{plan['half_range_m'] * 1e6:.1f} um in {plan['step_m'] * 1e6:.1f} um steps; "
+        f"WD {wd_text}, typical WD change per section "
+        f"{plan.get('typical_wd_step_um', float('nan')):.1f} um, overview sharpness "
+        f"{plan.get('sharpness_ratio', float('nan')):.0%} of reference.",
+        level="INFO",
+    )
+    return plan
+
+
+def start_imaging_response(jsons_geo, section_number, logger):
+    """First command of the ROI imaging phase (tile loop, or a single ROI)."""
+    tile_start_response = maybe_initialize_tile_loop(
+        jsons_geo=jsons_geo,
+        section_number=section_number,
+        logger=logger,
+        aq_output_folder=AQoutput_folder
+    )
+    if tile_start_response is not None:
+        return tile_start_response
+    return cordConversion_normalized_to_real(jsons_geo, FOVO)
+
+
 def to_flat_match_list(matches):
     """
     Make sure matches is a flat Python list[cv2.DMatch].
@@ -1460,6 +1804,7 @@ def stitch_images(img1, img2, name, prev_roi, scale_factor, feature_detector, lo
     inlier_ratio = inlier_count / max(1, len(matches))
     data["Inlier Count"] = inlier_count
     data["Inlier Ratio"] = inlier_ratio
+    data["Inlier RMSE px"] = ransac_inlier_rmse_px(M, src_pts, dst_pts, inliers)
     if inlier_count < 3:
         good_match = False
         logger.log(f"Rejected affine with only {inlier_count} RANSAC inliers.", level="WARN")
@@ -2425,6 +2770,8 @@ def maybe_initialize_tile_loop(jsons_geo, section_number, logger, aq_output_fold
         "roi_fov_um": float(FOVR),
         "roi_pixel_count": int(PIXELCR),
         "roi_dwell_us": float(DWELLR),
+        # Saved tiles follow the overview's inverted view; tiles are checked against it.
+        **overview_reference_for_tiles(),
         "autofocus_policy": str(
             UI_PARAMS.get("autofocus_policy", "external_overview_only")
         ),
@@ -3335,6 +3682,301 @@ def check_overview_exposure(current_img, prev_image_path, section_number, logger
         return None
 
 
+def invert_intensity(image):
+    """Intensity-invert an image while keeping its dtype (uint8: 255 - x, uint16: 65535 - x)."""
+    arr = np.asarray(image)
+    if np.issubdtype(arr.dtype, np.integer):
+        return np.ascontiguousarray(np.bitwise_not(arr))
+    lo = float(np.nanmin(arr))
+    hi = float(np.nanmax(arr))
+    return np.ascontiguousarray((lo + hi) - arr).astype(arr.dtype)
+
+
+def estimate_overview_polarity(image, size=800, window=25):
+    """
+    Decide whether an overview already uses the project's display convention: bright,
+    featureless substrate around darker sections (an inverted, TEM-like view).
+
+    Bare substrate is the smoothest part of an overview and tissue the most textured,
+    whichever contrast the grab used, so the comparison of their brightness does not depend
+    on any earlier section.  Returns a dict with:
+      score      > 0: substrate brighter than tissue (already the wanted convention),
+                 < 0: grabbed uninverted.  Normalized by the 1-99% intensity range.
+      spread     that 1-99% range as a fraction of the dtype's full scale.
+    """
+    arr = np.asarray(image)
+    gray = to_gray(arr).astype(np.float32)
+    h, w = gray.shape[:2]
+    scale = float(size) / float(max(h, w))
+    if scale < 1.0:
+        gray = cv2.resize(
+            gray, (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+    gray = cv2.GaussianBlur(gray, (0, 0), 1.0)
+    lo, hi = np.percentile(gray, [1, 99])
+    spread = float(hi - lo)
+    if np.issubdtype(arr.dtype, np.integer):
+        full_scale = float(np.iinfo(arr.dtype).max - np.iinfo(arr.dtype).min)
+    else:
+        full_scale = max(float(np.nanmax(gray) - np.nanmin(gray)), 1e-6)
+
+    mean = cv2.blur(gray, (window, window))
+    mean_sq = cv2.blur(gray * gray, (window, window))
+    local_std = np.sqrt(np.maximum(mean_sq - mean * mean, 0.0))
+    q_smooth, q_textured = np.percentile(local_std, [25, 75])
+    smooth_level = float(np.median(mean[local_std <= q_smooth]))
+    textured_level = float(np.median(mean[local_std >= q_textured]))
+    score = (smooth_level - textured_level) / max(spread, 1e-6)
+    return {
+        "score": float(score),
+        "spread": spread / max(full_scale, 1e-6),
+        "smooth_level": smooth_level,
+        "textured_level": textured_level,
+    }
+
+
+def read_overview_polarity_state():
+    try:
+        with open(overview_polarity_path, "r") as f:
+            value = json.load(f)
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def write_overview_polarity_state(value):
+    try:
+        write_json_atomic(overview_polarity_path, value)
+    except Exception:
+        pass
+
+
+def decide_overview_polarity(image, logger):
+    """
+    Decide whether a freshly grabbed overview must be inverted to match the project's
+    bright-substrate convention.  Returns a dict with "invert", "confident" and "reason".
+
+    The grab polarity is a microscope setting, so when a frame cannot be judged on its own
+    (no visible substrate, or a flat beam-off frame) the last confident decision is reused.
+    Such a decision is marked not confident so a failed match is retried inverted.
+    """
+    mode = str(UI_PARAMS.get("overview_polarity", "auto")).strip().lower()
+    if mode == "invert":
+        return {"invert": True, "confident": True, "reason": "overview_polarity=invert"}
+    if mode == "as_grabbed":
+        return {"invert": False, "confident": True, "reason": "overview_polarity=as_grabbed"}
+    if mode != "auto":
+        logger.log(f"Unknown overview_polarity '{mode}'; using auto.", level="WARN")
+
+    try:
+        stats = estimate_overview_polarity(image)
+    except Exception as exc:
+        logger.log(f"Overview polarity estimate failed: {exc}", level="WARN")
+        stats = None
+
+    min_confidence = float(UI_PARAMS.get("overview_polarity_min_confidence", 0.1))
+    if stats is not None:
+        logger.log(
+            f"Overview polarity: substrate level {stats['smooth_level']:.1f}, tissue level "
+            f"{stats['textured_level']:.1f}, score {stats['score']:+.3f} (> 0 means already "
+            f"bright-substrate), 1-99% range {stats['spread']:.1%} of full scale.",
+            level="INFO",
+        )
+        if stats["spread"] >= 0.02 and abs(stats["score"]) >= min_confidence:
+            invert = stats["score"] < 0
+            write_overview_polarity_state({
+                "last_confident_invert": bool(invert),
+                "score": stats["score"],
+                "updated_at": datetime.now().isoformat(),
+            })
+            return {
+                "invert": invert,
+                "confident": True,
+                "reason": f"auto score {stats['score']:+.3f}",
+                "score": stats["score"],
+            }
+
+    previous = read_overview_polarity_state().get("last_confident_invert")
+    invert = bool(previous) if previous is not None else bool(stats and stats["score"] < 0)
+    logger.log(
+        "Overview polarity is ambiguous (no clear substrate, or a nearly flat frame); "
+        f"{'inverting' if invert else 'keeping'} it like the last confidently judged "
+        "overview. A failed match will be retried with the opposite polarity.",
+        level="WARN",
+    )
+    return {
+        "invert": invert,
+        "confident": False,
+        "reason": "ambiguous; reused last decision",
+        "score": stats["score"] if stats else None,
+    }
+
+
+def ensure_reference_polarity(prev_full_img, old_cropped_image, metadata_path, logger):
+    """
+    Bring a stored reference overview and its ROI template into the bright-substrate
+    convention.  References saved before polarity normalization existed may have been
+    grabbed uninverted; the template is cut from that overview, so both flip together.
+    Only a confident judgement of the full overview triggers a flip.
+    """
+    if str(UI_PARAMS.get("overview_polarity", "auto")).strip().lower() != "auto":
+        return prev_full_img, old_cropped_image
+    try:
+        stats = estimate_overview_polarity(prev_full_img)
+    except Exception:
+        return prev_full_img, old_cropped_image
+    min_confidence = float(UI_PARAMS.get("overview_polarity_min_confidence", 0.1))
+    if stats["spread"] >= 0.02 and stats["score"] <= -min_confidence:
+        logger.log(
+            f"Reference overview for '{os.path.basename(str(metadata_path))}' is stored "
+            f"uninverted (score {stats['score']:+.3f}); inverting it and its ROI template "
+            "for matching.",
+            level="WARN",
+        )
+        return invert_intensity(prev_full_img), invert_intensity(old_cropped_image)
+    return prev_full_img, old_cropped_image
+
+
+def overview_reference_for_tiles():
+    """Overview facts the tile callbacks need to keep saved tiles in the inverted view."""
+    context = read_section_context() or {}
+    snapshot = context.get("acquisition_settings") or {}
+    return {
+        "overview_path": context.get("overview_path"),
+        "overview_fov_um": float(snapshot.get("overview_fov_um", FOVO)),
+        "overview_inverted_from_grab": bool(context.get("overview_inverted_from_grab", False)),
+    }
+
+
+def _tile_fill_value(arr):
+    """Value of the filler around a rotated scan (taken from the corners), or None."""
+    corners = [arr[0, 0], arr[0, -1], arr[-1, 0], arr[-1, -1]]
+    if arr.ndim == 3:
+        corners = [c[0] if np.all(c == c[0]) else None for c in corners]
+    if any(c is None for c in corners) or len({float(c) for c in corners}) != 1:
+        return None
+    fill = corners[0]
+    full = np.iinfo(arr.dtype).max if np.issubdtype(arr.dtype, np.integer) else None
+    return fill if fill == 0 or (full is not None and fill == full) else None
+
+
+def invert_tile_content(image):
+    """
+    Invert a raw tile's scanned content while leaving the filler around a rotated scan
+    black, exactly as un-inverted tiles have always been saved.  The scan is a convex
+    rotated rectangle, so per row the filler is the leading and trailing run of the fill
+    value; rows are processed in place to avoid full-size temporaries on large tiles.
+    """
+    arr = np.asarray(image)
+    if not arr.flags.writeable:
+        arr = arr.copy()
+    if not np.issubdtype(arr.dtype, np.integer):
+        fill = _tile_fill_value(arr)
+        inverted = invert_intensity(arr)
+        if fill is not None:
+            inverted[arr == fill] = 0
+        return inverted
+
+    fill = _tile_fill_value(arr)
+    if fill is None:
+        np.bitwise_not(arr, out=arr)
+        return arr
+    for row in arr:
+        content = row != fill
+        if content.ndim == 2:
+            content = content.any(axis=1)
+        idx = np.flatnonzero(content)
+        if idx.size == 0:
+            row[...] = 0
+            continue
+        first, last = int(idx[0]), int(idx[-1]) + 1
+        row[:first] = 0
+        row[last:] = 0
+        np.bitwise_not(row[first:last], out=row[first:last])
+    return arr
+
+
+def decide_tile_polarity(image, reference, logger, label="Tile"):
+    """
+    Decide whether a raw ROI tile must be inverted to match the saved (inverted-view)
+    overview of its section.  The tile is resampled to the overview's pixel size - both
+    rasters share the overview orientation - and normalized cross-correlation is run over
+    the overview: a tile in the same contrast gives a strong positive peak, an inverted one
+    a strong negative peak.  Weak or ambiguous evidence falls back to the decision made for
+    this section's overview, since the grab contrast is a microscope setting.
+    """
+    fallback = bool(reference.get("overview_inverted_from_grab", False))
+    mode = str(UI_PARAMS.get("overview_polarity", "auto")).strip().lower()
+    if mode == "invert":
+        return True, "overview_polarity=invert"
+    if mode == "as_grabbed":
+        return False, "overview_polarity=as_grabbed"
+
+    try:
+        overview = cv2.imread(str(reference.get("overview_path") or ""), cv2.IMREAD_GRAYSCALE)
+        tile_um_px = float(reference["roi_fov_um"]) / float(reference["roi_pixel_count"])
+        if overview is None or tile_um_px <= 0:
+            raise ValueError("overview or tile pixel size unavailable")
+        overview_um_px = float(reference["overview_fov_um"]) / float(overview.shape[1])
+        work_um_px = max(overview_um_px, float(UI_PARAMS.get("tile_polarity_work_um_per_px", 0.5)))
+
+        arr = np.asarray(image)
+        fill = _tile_fill_value(arr)
+        gray = to_gray(arr).astype(np.float32)
+        f_tile = tile_um_px / work_um_px
+        small = cv2.resize(
+            gray, (max(1, int(round(gray.shape[1] * f_tile))), max(1, int(round(gray.shape[0] * f_tile)))),
+            interpolation=cv2.INTER_AREA,
+        )
+        valid = np.ones(small.shape, dtype=np.uint8)
+        if fill is not None:
+            valid = (small != float(fill)).astype(np.uint8)
+            valid = cv2.erode(valid, np.ones((5, 5), np.uint8))
+        f_ov = overview_um_px / work_um_px
+        ov_small = cv2.resize(
+            overview, (max(1, int(round(overview.shape[1] * f_ov))), max(1, int(round(overview.shape[0] * f_ov)))),
+            interpolation=cv2.INTER_AREA,
+        ).astype(np.float32)
+        if (
+            valid.mean() < 0.2
+            or min(small.shape) < 16
+            or small.shape[0] >= ov_small.shape[0]
+            or small.shape[1] >= ov_small.shape[1]
+        ):
+            raise ValueError(f"tile at overview scale is {small.shape}, overview {ov_small.shape}")
+
+        res = cv2.matchTemplate(ov_small, small, cv2.TM_CCOEFF_NORMED, mask=valid * 255)
+        res[~np.isfinite(res)] = 0.0
+        same, inverted = float(res.max()), float(-res.min())
+    except Exception as exc:
+        logger.log(
+            f"{label}: contrast check against the overview was not possible ({exc}); "
+            f"{'inverting' if fallback else 'keeping'} it like this section's overview.",
+            level="WARN",
+        )
+        return fallback, "overview decision (check unavailable)"
+
+    min_peak = float(UI_PARAMS.get("tile_polarity_min_correlation", 0.5))
+    min_margin = float(UI_PARAMS.get("tile_polarity_min_margin", 0.15))
+    evidence = f"overview correlation as grabbed {same:+.3f}, inverted {inverted:+.3f}"
+    if max(same, inverted) >= min_peak and abs(same - inverted) >= min_margin:
+        invert = inverted > same
+        if invert != fallback:
+            logger.log(
+                f"{label}: tile contrast differs from this section's overview grab "
+                f"({evidence}); following the tile's own evidence.",
+                level="WARN",
+            )
+        return invert, evidence
+    logger.log(
+        f"{label}: tile contrast is ambiguous ({evidence}); "
+        f"{'inverting' if fallback else 'keeping'} it like this section's overview.",
+        level="WARN",
+    )
+    return fallback, f"{evidence}; ambiguous, used overview decision"
+
+
 def _normalized_for_correlation(img, size):
     """Downsample to size x size and zero-mean/unit-variance it for phase correlation."""
     small = cv2.resize(to_gray(img), (size, size), interpolation=cv2.INTER_AREA).astype(np.float32)
@@ -3394,11 +4036,12 @@ def rigid_register_rotation_search(prev_img, cur_img, logger=None):
 
 
 def rotation_search_matching(prev_full_img, current_full_img, prev_roi, prev_rotation_deg,
-                             section_number, logger):
+                             section_number, logger, expect_flip_angles=None):
     """
     Descriptor-free fallback: register the two overviews rigidly over all rotations and
     carry the previous ROI through the result.  Because it searches every angle, it also
     resolves snake-pattern 180 deg row flips without being told which row it is on.
+    expect_flip_angles=False accepts any angle (a remounted sample can turn by any amount).
     """
     matrix, angle, response = rigid_register_rotation_search(prev_full_img, current_full_img, logger)
     if matrix is None:
@@ -3416,7 +4059,9 @@ def rotation_search_matching(prev_full_img, current_full_img, prev_roi, prev_rot
 
     # On a snake wafer consecutive sections are either upright or flipped; anything else
     # means the search locked onto the wrong peak.
-    if bool(UI_PARAMS.get("rotation_search_expect_flip_angles", True)):
+    if expect_flip_angles is None:
+        expect_flip_angles = bool(UI_PARAMS.get("rotation_search_expect_flip_angles", True))
+    if expect_flip_angles:
         tolerance = float(UI_PARAMS.get("rotation_search_angle_tolerance_deg", 35.0))
         if min(angular_difference_deg(angle, 0.0), angular_difference_deg(angle, 180.0)) > tolerance:
             logger.log(
@@ -3459,7 +4104,11 @@ def rotation_search_matching(prev_full_img, current_full_img, prev_roi, prev_rot
         level="INFO",
     )
     # Response is reported through the inlier fields so the caller can score passes uniformly.
-    data = {"Inlier Count": int(round(response * 1000)), "Inlier Ratio": float(response)}
+    data = {
+        "Inlier Count": int(round(response * 1000)),
+        "Inlier Ratio": float(response),
+        "Phase Response": float(response),
+    }
     return top_left, bottom_right, new_rotation_deg, bool(good_match), data
 
 
@@ -3475,12 +4124,13 @@ def reflect_bbox_180(image_shape, tl, br):
 
 
 def _match_pass(flip, prev_full_img, old_cropped_image, current_full_img, prev_roi,
-                prev_rot_deg, mode, section_number, logger):
+                prev_rot_deg, mode, section_number, logger, check_rotation=True):
     """
     One matching attempt, optionally against a 180 deg rotated copy of the current image
     (snake-pattern wafers alternate row orientation).  Geometry is returned in the real
     (unrotated) current-image frame, together with the evidence used to accept or reject
     the pass.  Returns None when matching produced no bounding box at all.
+    check_rotation=False drops the ROI-angle gate (reference override after a remount).
     """
     match_img = cv2.rotate(current_full_img, cv2.ROTATE_180) if flip else current_full_img
 
@@ -3525,7 +4175,8 @@ def _match_pass(flip, prev_full_img, old_cropped_image, current_full_img, prev_r
     reasons = []
     if not good_match:
         reasons.append("bounding-box geometry check failed")
-    if rotation_error > max_rotation_error:
+    angle_rejected = check_rotation and rotation_error > max_rotation_error
+    if angle_rejected:
         reasons.append(
             f"ROI angle is {rotation_error:.1f} deg from the previous section's "
             f"{prev_rot_deg:.1f} deg (limit {max_rotation_error:.0f} deg)"
@@ -3550,6 +4201,8 @@ def _match_pass(flip, prev_full_img, old_cropped_image, current_full_img, prev_r
         "flip": bool(flip),
         "accepted": not reasons,
         "reasons": reasons,
+        # Only the angle gate failed: a candidate for an independently confirmed remount.
+        "rejected_for_angle_only": bool(angle_rejected and len(reasons) == 1),
         "score": float(inlier_count),
         "inlier_count": inlier_count,
         "inlier_ratio": inlier_ratio,
@@ -3558,10 +4211,29 @@ def _match_pass(flip, prev_full_img, old_cropped_image, current_full_img, prev_r
         "bottom_right": bottom_right,
         "new_rotation_deg": float(new_rotation_deg),
         "stage_boxes": stage_boxes,
+        "stats": match_statistics(data),
     }
 
 
-def _match_current_from_metadata(metadata_path, current_full_img, section_number, logger):
+def _rotation_search_confirms(candidates, tl, br, rot, current_full_img):
+    """Return the angle-rejected pass whose ROI the rotation search reproduces, or None."""
+    h, w = current_full_img.shape[:2]
+    max_offset = float(UI_PARAMS.get("rotation_confirm_max_offset_frac", 0.05)) * max(h, w)
+    max_angle = float(UI_PARAMS.get("rotation_confirm_max_angle_deg", 10.0))
+    cx, cy = 0.5 * (tl[0] + br[0]), 0.5 * (tl[1] + br[1])
+    best = None
+    for cand in candidates:
+        ccx = 0.5 * (cand["top_left"][0] + cand["bottom_right"][0])
+        ccy = 0.5 * (cand["top_left"][1] + cand["bottom_right"][1])
+        offset = float(np.hypot(ccx - cx, ccy - cy))
+        angle = angular_difference_deg(cand["new_rotation_deg"], rot)
+        if offset <= max_offset and angle <= max_angle and (best is None or cand["score"] > best["score"]):
+            best = cand
+    return best
+
+
+def _match_current_from_metadata(metadata_path, current_full_img, section_number, logger,
+                                 free_rotation=False):
     """
     Match the current overview against one historical metadata file.
 
@@ -3590,6 +4262,9 @@ def _match_current_from_metadata(metadata_path, current_full_img, section_number
     if prev_full_img is None or old_cropped_image is None or current_full_img is None:
         logger.log(f"Could not read one of the match images for '{metadata_path}'.", level="WARN")
         return None
+    prev_full_img, old_cropped_image = ensure_reference_polarity(
+        prev_full_img, old_cropped_image, metadata_path, logger
+    )
 
     mode = str(UI_PARAMS.get("matching_mode", "roi_template")).strip().lower()
     if mode not in ("roi_template", "full_overview", "template_then_overview"):
@@ -3602,7 +4277,15 @@ def _match_current_from_metadata(metadata_path, current_full_img, section_number
     else:
         orientations = [declared_flip]
 
+    if free_rotation:
+        logger.log(
+            "Reference override: the ROI-angle limits are lifted for this section (a "
+            "remounted sample can be turned by any angle); inlier and ROI-inside gates still apply.",
+            level="WARN",
+        )
+
     best = None
+    angle_only = []
     for flip in orientations:
         logger.log(
             f"Match pass: 180 deg pre-rotation {'on' if flip else 'off'} "
@@ -3611,7 +4294,7 @@ def _match_current_from_metadata(metadata_path, current_full_img, section_number
         )
         outcome = _match_pass(
             flip, prev_full_img, old_cropped_image, current_full_img, prev_roi,
-            prev_rot_deg, mode, section_number, logger
+            prev_rot_deg, mode, section_number, logger, check_rotation=not free_rotation
         )
         if outcome is None:
             logger.log(
@@ -3625,6 +4308,8 @@ def _match_current_from_metadata(metadata_path, current_full_img, section_number
                 f"{'; '.join(outcome['reasons'])}.",
                 level="WARN",
             )
+            if outcome.get("rejected_for_angle_only"):
+                angle_only.append(outcome)
             continue
         if best is None or outcome["score"] > best["score"]:
             best = outcome
@@ -3635,9 +4320,33 @@ def _match_current_from_metadata(metadata_path, current_full_img, section_number
             "registration (searches every angle, so it also resolves row flips).",
             level="WARN",
         )
+        # A pass that failed only the angle gate may be a genuinely rotated (remounted)
+        # section.  Search every angle and accept it only if the independent search agrees.
         tl, br, rot, ok, data = rotation_search_matching(
-            prev_full_img, current_full_img, prev_roi, prev_rot_deg, section_number, logger
+            prev_full_img, current_full_img, prev_roi, prev_rot_deg, section_number, logger,
+            expect_flip_angles=False if (free_rotation or angle_only) else None,
         )
+        if tl is not None and br is not None and ok and angle_only:
+            confirmed = _rotation_search_confirms(angle_only, tl, br, rot, current_full_img)
+            if confirmed is not None:
+                logger.log(
+                    f"Accepting the descriptor match with a {confirmed['rotation_error_deg']:.1f} "
+                    "deg ROI-angle change: rotation search independently places the ROI at the "
+                    "same position and angle (sample remounted or turned).",
+                    level="WARN",
+                )
+                best = {**confirmed, "matched_by": "descriptor_confirmed_by_rotation_search"}
+                tl = br = None
+            elif not free_rotation and min(
+                angular_difference_deg(rot, prev_rot_deg),
+                angular_difference_deg(rot, prev_rot_deg + 180.0),
+            ) > float(UI_PARAMS.get("rotation_search_angle_tolerance_deg", 35.0)):
+                logger.log(
+                    "Rotation search disagrees with the angle-rejected descriptor match and is "
+                    "not near 0 or 180 deg itself; rejecting both.",
+                    level="WARN",
+                )
+                tl = br = None
         if tl is not None and br is not None and ok:
             return {
                 "top_left": tl,
@@ -3652,6 +4361,10 @@ def _match_current_from_metadata(metadata_path, current_full_img, section_number
                     angular_difference_deg(rot, prev_rot_deg) > 90.0
                 ),
                 "matched_by": "rotation_search",
+                "flip": angular_difference_deg(rot, prev_rot_deg) > 90.0,
+                "row_flip_autocorrected": False,
+                "stats": match_statistics(data),
+                "reference_crop": old_cropped_image,
             }
 
     if best is None:
@@ -3684,6 +4397,11 @@ def _match_current_from_metadata(metadata_path, current_full_img, section_number
         # This section's absolute orientation relative to the first row, so the next
         # section's declared flip stays correct even when auto-detection overrode the switch.
         "row_flip_effective": bool(prev_row_flip) != bool(best["flip"]),
+        "matched_by": best.get("matched_by", "descriptor"),
+        "flip": bool(best["flip"]),
+        "row_flip_autocorrected": bool(best["flip"] != declared_flip),
+        "stats": best.get("stats", {}),
+        "reference_crop": old_cropped_image,
     }
 
 
@@ -3702,10 +4420,12 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
         logger.log(f"Could not read current image '{image_path}'.", level="WARN")
         return [], False
 
+    match_started = time.perf_counter()
+    exposure = None
     if bool(UI_PARAMS.get("overview_exposure_check", True)):
         try:
             prev_path = load_features(os.path.join(output_folder, npz_files[-1]))[0]
-            check_overview_exposure(image, prev_path, section_number, logger)
+            exposure = check_overview_exposure(image, prev_path, section_number, logger)
         except Exception as exc:
             logger.log(f"Could not run the overview exposure check: {exc}", level="WARN")
 
@@ -3739,21 +4459,27 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
             level="WARN",
         )
         candidates = [chosen]
+        override_active = True
     else:
+        override_active = False
         # Try newest first, then older templates up to lookback limit.
         candidates = [npz_files[-1]]
         older = list(reversed(npz_files[:-1]))
         candidates.extend(older[:max_lookback])
 
     selected = None
+    selected_idx = selected_meta = None
     for idx, meta_name in enumerate(candidates):
         full_path = os.path.join(output_folder, meta_name)
         logger.log(f"Match attempt {idx + 1}/{len(candidates)} using {meta_name}", level="INFO")
-        result = _match_current_from_metadata(full_path, image, section_number, logger)
+        result = _match_current_from_metadata(
+            full_path, image, section_number, logger, free_rotation=override_active
+        )
         if result is None:
             continue
         if result["good_match"]:
             selected = result
+            selected_idx, selected_meta = idx, meta_name
             logger.log(f"Accepted match from {meta_name}.", level="INFO")
             break
         logger.log(f"Rejected match from {meta_name}: good_match=False.", level="WARN")
@@ -3761,6 +4487,7 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
     if selected is None:
         logger.log("All lookback match attempts failed.", level="WARN")
         return [], False
+    match_seconds = time.perf_counter() - match_started
 
     top_left = selected["top_left"]
     bottom_right = selected["bottom_right"]
@@ -3833,6 +4560,34 @@ def process_next_image(image_path, img_name, output_folder, section_number, logg
         ),
     )
 
+    try:
+        reference_match = re.match(r"^metadata_overview_(\d+)", str(selected_meta), re.IGNORECASE)
+        um_per_px = float(FOVO) / float(image.shape[1]) if image.shape[1] else None
+        roi_fields = {
+            "status": "accepted",
+            "method": selected.get("matched_by", "descriptor"),
+            "reference_section": int(reference_match.group(1)) if reference_match else None,
+            "lookback_depth": int(selected_idx),
+            "candidates_available": len(candidates),
+            "reference_override": bool(override_active),
+            "flip_180": bool(selected.get("flip", False)),
+            "row_flip_autocorrected": bool(selected.get("row_flip_autocorrected", False)),
+            "matching_mode": str(UI_PARAMS.get("matching_mode", "roi_template")),
+            **selected.get("stats", {}),
+            "match_time_s": float(match_seconds),
+        }
+        if exposure:
+            roi_fields["exposure_mean_ratio"] = float(exposure.get("mean_ratio"))
+            roi_fields["exposure_range_ratio"] = float(exposure.get("range_ratio"))
+        roi_fields.update(
+            section_metrics.roi_alignment_metrics(
+                selected.get("reference_crop"), cropped_image, um_per_px
+            )
+        )
+        record_metrics(section_number, "roi_tracking", logger, **roi_fields)
+    except Exception as exc:
+        logger.log(f"Could not compute ROI-tracing metrics: {exc}", level="WARN")
+
     for item in jsons:
         rot, top_left, bottom_right = cordConversion_normalized_to_pixel(image, item)
 
@@ -3897,6 +4652,40 @@ def next_section_number(output_folder):
     return (int(match.group(1)) + 1) if match else (len(files) + 1)
 
 
+def discard_stale_section_attempt(section_number, output_folder, logger):
+    """
+    A new overview for a section that already has matching metadata means an earlier
+    attempt was interrupted after preparation (e.g. Rhodium never returned from AF).
+    Its leftovers would otherwise become this section's own matching reference, so move
+    them to project trash and match against the last completed section instead.
+    """
+    if ACTIVE_PROJECT is None:
+        return
+    if metadata_file_for_section(metadata_files(output_folder), section_number) is None:
+        return
+    try:
+        report = discard_interrupted_section(ACTIVE_PROJECT, section_number)
+    except Exception as exc:
+        logger.log(
+            f"Section {section_number} has leftovers from an interrupted attempt that could "
+            f"not be moved aside ({exc}); use Rollback From Section {section_number}.",
+            level="ERROR",
+        )
+        return
+    append_acquisition_event(
+        "interrupted_section_discarded",
+        section_number=int(section_number),
+        trash_path=report["trash_path"],
+        moved_count=report["moved_count"],
+    )
+    logger.log(
+        f"Section {section_number} was restarted after an interrupted attempt; moved its "
+        f"{report['moved_count']} leftover file(s) to {report['trash_path']} and preparing "
+        "it again from scratch against the last completed section.",
+        level="WARN",
+    )
+
+
 def prepare_overview_section(image, section_number, overview_folder, output_folder, logger):
     """Save an overview, select/match its ROI, and persist callback context."""
     section_number = int(section_number)
@@ -3906,27 +4695,58 @@ def prepare_overview_section(image, section_number, overview_folder, output_fold
             level="ERROR",
         )
         return [], False
-    image = normalize_image_for_tiff(image)
+    grabbed = normalize_image_for_tiff(image)
     overview_path = os.path.abspath(os.path.join(overview_folder, f"overview_{section_number}.tif"))
-    logger.log(
-        f"Writing overview: project={getattr(ACTIVE_PROJECT, 'project_id', 'unscoped')}, "
-        f"section={section_number}, source={os.path.abspath(__file__)}, path={overview_path}.",
-        level="INFO",
-    )
-    if not cv2.imwrite(overview_path, image):
-        logger.log(f"Could not save overview image at {overview_path}.", level="ERROR")
-        return [], False
-
     image_name = os.path.basename(overview_path)
-    if not metadata_files(output_folder):
-        jsons_geo = process_first_image(
-            overview_path, image_name, output_folder, section_number, logger
+    first_section = not metadata_files(output_folder)
+
+    # The SEM sometimes delivers the overview uninverted (dark substrate, bright tissue).
+    # Everything saved or shown - and every later section's matching reference - uses the
+    # inverted, bright-substrate view, so normalize before the overview is written.
+    polarity = decide_overview_polarity(grabbed, logger)
+    attempts = [polarity["invert"]]
+    if not polarity["confident"] and not first_section:
+        attempts.append(not polarity["invert"])
+
+    jsons_geo, matched_ok = [], False
+    for attempt_idx, invert in enumerate(attempts):
+        image = invert_intensity(grabbed) if invert else grabbed
+        if attempt_idx > 0:
+            logger.log(
+                f"Retrying section {section_number} matching with the overview "
+                f"{'inverted' if invert else 'as grabbed'}, because the polarity was "
+                "ambiguous and the first attempt failed.",
+                level="WARN",
+            )
+        logger.log(
+            f"Writing overview: project={getattr(ACTIVE_PROJECT, 'project_id', 'unscoped')}, "
+            f"section={section_number}, source={os.path.abspath(__file__)}, path={overview_path}, "
+            f"polarity={'inverted from grab' if invert else 'as grabbed'} ({polarity['reason']}).",
+            level="INFO",
         )
-        matched_ok = bool(jsons_geo)
-    else:
-        jsons_geo, matched_ok = process_next_image(
-            overview_path, image_name, output_folder, section_number, logger
-        )
+        if not cv2.imwrite(overview_path, image):
+            logger.log(f"Could not save overview image at {overview_path}.", level="ERROR")
+            return [], False
+
+        if first_section:
+            jsons_geo = process_first_image(
+                overview_path, image_name, output_folder, section_number, logger
+            )
+            matched_ok = bool(jsons_geo)
+        else:
+            jsons_geo, matched_ok = process_next_image(
+                overview_path, image_name, output_folder, section_number, logger
+            )
+        if matched_ok:
+            if attempt_idx > 0:
+                write_overview_polarity_state({
+                    "last_confident_invert": bool(invert),
+                    "score": polarity.get("score"),
+                    "decided_by": "match_retry",
+                    "updated_at": datetime.now().isoformat(),
+                })
+            polarity = {**polarity, "invert": bool(invert)}
+            break
 
     if not matched_ok:
         return [], False
@@ -3953,6 +4773,7 @@ def prepare_overview_section(image, section_number, overview_folder, output_fold
     context = {
         "section_number": int(section_number),
         "overview_path": overview_path,
+        "overview_inverted_from_grab": bool(polarity["invert"]),
         "roi_geometries": jsons_geo,
         "acquisition_settings": {
             "overview_fov_um": float(FOVO),
@@ -4023,8 +4844,17 @@ def prepare_overview_section(image, section_number, overview_folder, output_fold
         "prepared",
         logger,
         overview_path=overview_path,
+        overview_inverted_from_grab=bool(polarity["invert"]),
         prepared_at=context["prepared_at"],
     )
+    geometry_fields = {
+        **section_metrics.roi_geometry_metrics(jsons_geo, FOVO, image.shape),
+        "overview_inverted": bool(polarity["invert"]),
+        "polarity_retry": bool(attempt_idx > 0),
+    }
+    if first_section:
+        geometry_fields.update({"status": "manual_selection", "method": "manual"})
+    record_metrics(section_number, "roi_tracking", logger, **geometry_fields)
     return jsons_geo, True
 
 
@@ -4164,6 +4994,11 @@ def handle_matching_failure_response(logger, section_number=None):
         write_shutdown_pending(True)
         if section_number is not None:
             update_section_status(section_number, "failed", logger, error="matching_failed_skip_limit")
+            record_metrics(
+                section_number, "roi_tracking", logger,
+                status="failed", action="run_stopped", consecutive_failures=skip_cnt + 1,
+            )
+            refresh_metrics_table(logger)
         return build_fail_beam_off_response()
 
     write_skip_counter(skip_cnt + 1)
@@ -4173,6 +5008,11 @@ def handle_matching_failure_response(logger, section_number=None):
     )
     if section_number is not None:
         update_section_status(section_number, "skipped", logger, reason="matching_failed")
+        record_metrics(
+            section_number, "roi_tracking", logger,
+            status="failed", action="section_skipped", consecutive_failures=skip_cnt + 1,
+        )
+        refresh_metrics_table(logger)
     return build_finish_response()
 
 
@@ -4372,7 +5212,10 @@ def save_tile_image_and_update_state(state, tile_index, imagei, image_id, logger
         expected_fov_um,
     ):
         return False
-    image_to_save = raw_image
+    invert, polarity_reason = decide_tile_polarity(raw_image, state, logger, tile_label)
+    image_to_save = invert_tile_content(raw_image) if invert else raw_image
+    tile["inverted_from_grab"] = bool(invert)
+    tile["polarity_evidence"] = polarity_reason
 
     sec_dir = state.get("section_output_dir")
     os.makedirs(sec_dir, exist_ok=True)
@@ -4426,11 +5269,34 @@ def save_tile_image_and_update_state(state, tile_index, imagei, image_id, logger
         sha256=tile.get("sha256"),
     )
     logger.log(
-        f"Saved raw {tile_label}: image_id={image_id}, path={tile_path}, "
-        f"shape={tile['image_shape']}, sha256={tile.get('sha256', 'unavailable')}",
+        f"Saved {'inverted' if invert else 'raw'} {tile_label}: image_id={image_id}, path={tile_path}, "
+        f"shape={tile['image_shape']}, sha256={tile.get('sha256', 'unavailable')}, "
+        f"polarity: {polarity_reason}",
         level="INFO",
     )
+    record_tile_focus_metrics(state, tile, tile_index, image_to_save, logger)
     return True
+
+
+def record_tile_focus_metrics(state, tile, tile_index, image, logger):
+    """Image-based sharpness of a saved tile (autofocus outcome). Never blocks a tile."""
+    if not bool(UI_PARAMS.get("metrics_tile_focus", True)):
+        return None
+    try:
+        started = time.perf_counter()
+        fields = section_metrics.focus_metrics(image)
+        return record_metrics(
+            state.get("section_number", 0), "tile", logger,
+            tile_index=int(tile_index),
+            row=tile.get("row"),
+            col=tile.get("col"),
+            stage_error_um=tile.get("stage_error_um"),
+            **fields,
+            metric_time_s=time.perf_counter() - started,
+        )
+    except Exception as exc:
+        logger.log(f"Could not compute tile focus metrics: {exc}", level="WARN")
+        return None
 
 
 def resolved_stitch_compositing(state):
@@ -4906,6 +5772,7 @@ def finalize_tile_section(state, logger, aq_output_folder, current_stage_x_m=Non
             final_stage_m=[current_stage_x_m, current_stage_y_m],
         )
         clear_tile_state()
+        refresh_metrics_table(logger)
         return build_finish_response()
 
     logger.log("All tiles done; section QA failed. Section is retained for rollback/review.", level="ERROR")
@@ -5184,6 +6051,8 @@ def main():
     section_context_path = str(ACTIVE_PROJECT.state_file("section_context.json"))
     global event_journal_path
     event_journal_path = str(ACTIVE_PROJECT.state_file("events.jsonl"))
+    global overview_polarity_path
+    overview_polarity_path = str(ACTIVE_PROJECT.state_file("overview_polarity.json"))
 
 
     logger = Logger(file_name="logs.txt", log_dir= log_output_file)
@@ -5419,6 +6288,7 @@ def main():
                 logger.log("The overview callback did not include an image.", level="ERROR")
                 return
             section_number = next_section_number(output_folder)
+            discard_stale_section_attempt(section_number, output_folder, logger)
             jsons_geo, matched_ok = prepare_overview_section(
                 imagei, section_number, overview_folder, output_folder, logger
             )
@@ -5427,7 +6297,44 @@ def main():
                 print(json.dumps(handle_matching_failure_response(logger, section_number), indent=4))
                 return
             write_skip_counter(0)
-            print(json.dumps(generate_run_af_json(jsons_geo, logger=logger), indent=4))
+            hung = unanswered_instrument_command(section_number)
+            if hung:
+                clear_instrument_command()
+                update_section_status(
+                    section_number, "prepared", logger,
+                    autofocus_warning="previous_attempt_hung",
+                    hung_operation=hung["operation"],
+                    hung_issued_at=hung["issued_at"],
+                )
+                if bool(UI_PARAMS.get("skip_af_after_hang", False)):
+                    # Rhodium cannot time out AF/AS, so repeating it may stall the run again.
+                    logger.log(
+                        f"Section {section_number}: the previous attempt's {hung['operation']} "
+                        f"(issued {hung['issued_at']}) never returned a callback. Skipping "
+                        "AutoFocus and AutoStig for this section (skip_af_after_hang) and "
+                        "imaging with the current column state; flagged for QA review.",
+                        level="WARN",
+                    )
+                    print(json.dumps(start_imaging_response(jsons_geo, section_number, logger), indent=4))
+                    return
+                logger.log(
+                    f"Section {section_number}: the previous attempt's {hung['operation']} "
+                    f"(issued {hung['issued_at']}) never returned a callback. Running AF again "
+                    "from the focus reference, without a host-side retry.",
+                    level="WARN",
+                )
+            context = read_section_context() or {}
+            af_plan = plan_autofocus(section_number, image_id, context.get("overview_path"), logger)
+            context["af_plan"] = af_plan
+            context["no_af_retry"] = bool(hung)
+            write_section_context(context)
+            af_response = generate_run_af_json(
+                jsons_geo, logger=logger,
+                half_range_m=af_plan["half_range_m"], step_m=af_plan["step_m"],
+            )
+            mark_section_context_time("autofocus_requested_at")
+            record_instrument_command("AutoFocus", section_number, af_response)
+            print(json.dumps(af_response, indent=4))
             return
 
         if previous_state in ("AutoFocus", "AutoStig"):
@@ -5440,12 +6347,38 @@ def main():
                 return
             section_number = int(context["section_number"])
             jsons_geo = context["roi_geometries"]
+            clear_instrument_command()
             operation_failed = "failed" in state_status.lower()
+            metrics_stage = "autofocus" if previous_state == "AutoFocus" else "autostig"
+            retry_key = "af_retry_count" if previous_state == "AutoFocus" else "stig_retry_count"
+            retries_used = int(context.get(retry_key, 0))
+            duration_s = section_metrics.seconds_between(
+                context.get(f"{metrics_stage}_requested_at"), datetime.now().isoformat()
+            )
+            record_metrics(
+                section_number, metrics_stage, logger,
+                status="failed" if operation_failed else "success",
+                instrument_status=state_status,
+                attempts=retries_used + 1,
+                duration_s=duration_s,
+            )
 
+            # A failure reported only after minutes (e.g. a hung step aborted in Atlas) is
+            # not retried: the same command is likely to hang again.
+            slow_failure = (duration_s or 0.0) > float(UI_PARAMS.get("af_retry_max_duration_s", 120.0))
+            if operation_failed and slow_failure:
+                logger.log(
+                    f"{previous_state} took {duration_s:.0f} s to fail (normally under 30 s); "
+                    "not retrying it, to avoid another instrument hang.",
+                    level="WARN",
+                )
             if operation_failed:
-                retry_key = "af_retry_count" if previous_state == "AutoFocus" else "stig_retry_count"
-                retries_used = int(context.get(retry_key, 0))
-                if retries_used < 1:
+                if (
+                    retries_used < 1
+                    and not slow_failure
+                    and not context.get("no_af_retry")
+                    and bool(UI_PARAMS.get("af_host_retry", True))
+                ):
                     logger.log(
                         f"{previous_state} reported '{state_status}' (instrument-side attempts "
                         f"already exhausted); retrying the {previous_state} command once from "
@@ -5453,25 +6386,45 @@ def main():
                         level="WARN",
                     )
                     context[retry_key] = retries_used + 1
+                    context[f"{metrics_stage}_requested_at"] = datetime.now().isoformat()
                     write_section_context(context)
-                    regenerate = generate_run_af_json if previous_state == "AutoFocus" else generate_run_as_json
-                    print(json.dumps(regenerate(jsons_geo, logger=logger), indent=4))
+                    if previous_state == "AutoFocus":
+                        af_plan = context.get("af_plan") or {}
+                        retry_response = generate_run_af_json(
+                            jsons_geo, logger=logger,
+                            half_range_m=af_plan.get("half_range_m"), step_m=af_plan.get("step_m"),
+                        )
+                    else:
+                        retry_response = generate_run_as_json(jsons_geo, logger=logger)
+                    record_instrument_command(previous_state, section_number, retry_response)
+                    print(json.dumps(retry_response, indent=4))
                     return
                 logger.log(
-                    f"{previous_state} failed again after a host-side retry (status="
-                    f"'{state_status}'). Flagging section {section_number} for QA review and "
-                    "continuing with imaging using the current column state.",
+                    f"{previous_state} failed"
+                    f"{' again after a host-side retry' if retries_used else ' (not retried)'} "
+                    f"(status='{state_status}'). Flagging section {section_number} for QA "
+                    "review and continuing with imaging using the current column state.",
                     level="WARN",
                 )
                 update_section_status(
                     section_number, "prepared", logger,
-                    **{f"{previous_state.lower()}_warning": "failed_after_retry",
+                    **{f"{previous_state.lower()}_warning": "failed_after_retry" if retries_used else "failed",
                        f"{previous_state.lower()}_last_status": state_status},
                 )
 
-            if previous_state == "AutoFocus" and not operation_failed and should_run_stig():
-                logger.log("Auto-Stig due: issuing AS JSON.", "INFO")
-                print(json.dumps(generate_run_as_json(jsons_geo, logger=logger), indent=4))
+            force_autostig = bool((context.get("af_plan") or {}).get("force_autostig"))
+            if previous_state == "AutoFocus" and (
+                (not operation_failed and should_run_stig()) or force_autostig
+            ):
+                logger.log(
+                    "Auto-Stig forced: stigmation/sharpness differ from the previous sections."
+                    if force_autostig else "Auto-Stig due: issuing AS JSON.",
+                    "INFO",
+                )
+                as_response = generate_run_as_json(jsons_geo, logger=logger)
+                mark_section_context_time("autostig_requested_at")
+                record_instrument_command("AutoStig", section_number, as_response)
+                print(json.dumps(as_response, indent=4))
                 write_stig_counter(0)
                 return
 
@@ -5503,7 +6456,16 @@ def main():
                 write_stig_counter(read_stig_counter() + 1)
                 write_skip_counter(0)
                 aq_path = os.path.join(AQoutput_folder, f"acquired_{section_number}.tif")
-                if not cv2.imwrite(aq_path, normalize_image_for_tiff(imagei)):
+                roi_image = normalize_image_for_tiff(imagei)
+                invert, _ = decide_tile_polarity(
+                    roi_image,
+                    {**overview_reference_for_tiles(), "roi_fov_um": FOVR, "roi_pixel_count": PIXELCR},
+                    logger,
+                    f"Section {section_number} ROI",
+                )
+                if invert:
+                    roi_image = invert_tile_content(roi_image)
+                if not cv2.imwrite(aq_path, roi_image):
                     logger.log(f"Could not save acquired ROI at {aq_path}.", level="ERROR")
                     response = build_fail_beam_off_response()
                     update_section_status(section_number, "failed", logger, error="roi_save_failed")
@@ -5517,6 +6479,14 @@ def main():
                         acquired_path=os.path.abspath(aq_path),
                         completed_at=datetime.now().isoformat(),
                     )
+                    try:
+                        record_metrics(
+                            section_number, "tile", logger, tile_index=0,
+                            **section_metrics.focus_metrics(roi_image),
+                        )
+                    except Exception as exc:
+                        logger.log(f"Could not compute ROI focus metrics: {exc}", level="WARN")
+                    refresh_metrics_table(logger)
             else:
                 logger.log("ROI QA failed; requesting the same geometry again.", level="WARN")
                 npz_files = metadata_files(output_folder)

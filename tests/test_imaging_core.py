@@ -19,12 +19,14 @@ if str(PYTHON_ROOT) not in sys.path:
     sys.path.insert(0, str(PYTHON_ROOT))
 
 import RoiIdentEllPoly as selector
+import section_metrics
 import stage_controller as controller
 from project_management import (
     ACQUISITION_STITCH_DEFAULTS,
     STITCH_DEFAULTS_VERSION,
     ProjectManager,
     apply_acquisition_stitch_defaults,
+    discard_interrupted_section,
     next_section_number,
     rollback_candidates,
     rollback_from_section,
@@ -216,6 +218,245 @@ class FullOverviewMatchingTests(unittest.TestCase):
         self.assertEqual(data["Inlier Count"], 25)
 
 
+class InstrumentHangTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.saved_project = controller.ACTIVE_PROJECT
+        self.addCleanup(setattr, controller, "ACTIVE_PROJECT", self.saved_project)
+        controller.ACTIVE_PROJECT = SimpleNamespace(state_file=lambda name: Path(self.tmp.name) / name)
+        controller.UI_PARAMS = {}
+
+    def test_unanswered_autofocus_is_remembered_for_that_section_only(self):
+        controller.record_instrument_command("AutoFocus", 492, {"AutoFocus": {}})
+        hung = controller.unanswered_instrument_command(492)
+        self.assertEqual(hung["operation"], "AutoFocus")
+        self.assertIsNone(controller.unanswered_instrument_command(493))
+
+    def test_callback_clears_the_pending_command(self):
+        controller.record_instrument_command("AutoStig", 7, {"AutoStig": {}})
+        controller.clear_instrument_command()
+        self.assertIsNone(controller.unanswered_instrument_command(7))
+
+    def test_non_instrument_response_is_not_recorded(self):
+        controller.record_instrument_command("AutoFocus", 8, {"Status": {"Command": "Finish"}})
+        self.assertIsNone(controller.unanswered_instrument_command(8))
+
+    def test_stale_record_expires(self):
+        controller.write_json_atomic(controller._pending_command_path(), {
+            "active": True, "operation": "AutoFocus", "section_number": 9,
+            "issued_at": "2020-01-01T00:00:00",
+        })
+        self.assertIsNone(controller.unanswered_instrument_command(9))
+
+
+class FocusReferenceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        saved = (controller.ACTIVE_PROJECT, controller.read_beam_state_from_dms,
+                 controller.HALF_RANGE_VAL, controller.STEP_SIZE)
+        self.addCleanup(self._restore, saved)
+        controller.ACTIVE_PROJECT = SimpleNamespace(state_file=lambda name: Path(self.tmp.name) / name)
+        controller.UI_PARAMS = {}
+        controller.HALF_RANGE_VAL, controller.STEP_SIZE = 10e-6, 3e-6
+        self.logger = controller.Logger("focus.log", self.tmp.name)
+        # Large structures carry the contrast range; fine texture carries the focus detail.
+        rng = np.random.default_rng(3)
+        coarse = cv2.GaussianBlur(rng.standard_normal((600, 600)).astype(np.float32), (0, 0), 20)
+        coarse *= 60.0 / coarse.std()
+        sharp = np.clip(128 + coarse + 20 * rng.standard_normal((600, 600)), 0, 255).astype(np.uint8)
+        self.sharp_path = os.path.join(self.tmp.name, "sharp.tif")
+        self.blurry_path = os.path.join(self.tmp.name, "blurry.tif")
+        cv2.imwrite(self.sharp_path, sharp)
+        cv2.imwrite(self.blurry_path, cv2.GaussianBlur(sharp, (0, 0), 1.5))
+        ref_sharpness = controller.overview_sharpness(sharp)
+        controller.write_focus_history([
+            {"section_number": n, "wd_m": 8.70e-3 - 15e-6 * i, "stig_x": -1.0, "stig_y": 3.2,
+             "sharpness": ref_sharpness}
+            for i, n in enumerate(range(10, 15))
+        ])
+
+    @staticmethod
+    def _restore(saved):
+        (controller.ACTIVE_PROJECT, controller.read_beam_state_from_dms,
+         controller.HALF_RANGE_VAL, controller.STEP_SIZE) = saved
+
+    def _beam(self, wd_m, stig_x, stig_y):
+        controller.read_beam_state_from_dms = lambda image_id, logger: {
+            "wd_m": wd_m, "stig_x": stig_x, "stig_y": stig_y}
+
+    def test_normal_section_searches_the_recent_drift(self):
+        self._beam(8.70e-3 - 75e-6, -1.1, 3.3)
+        plan = controller.plan_autofocus(15, "id", self.sharp_path, self.logger)
+        self.assertEqual(plan["mode"], "reference")
+        self.assertAlmostEqual(plan["half_range_m"], 22.5e-6, places=9)
+        self.assertFalse(plan["force_autostig"])
+        self.assertEqual(controller.read_focus_history()[-1]["section_number"], 15)
+
+    def test_lost_column_state_gets_coarse_search_and_autostig(self):
+        self._beam(8.60e-3, -5.9, -1.8)
+        plan = controller.plan_autofocus(15, "id", self.blurry_path, self.logger)
+        self.assertEqual(plan["mode"], "coarse")
+        self.assertAlmostEqual(plan["half_range_m"], 120e-6, places=9)
+        self.assertTrue(plan["force_autostig"])
+        self.assertEqual(len(plan["reasons"]), 2)
+        self.assertTrue(json.loads(controller.ACTIVE_PROJECT.state_file("focus_alert.json")
+                                   .read_text(encoding="utf-8"))["active"])
+        # An off-reference section must not become the next section's reference.
+        self.assertTrue(controller.read_focus_history()[-1]["off_reference"])
+
+    def test_af_command_uses_the_planned_search(self):
+        controller.UI_PARAMS = {"autofocus_policy": "legacy_tile_local"}
+        saved = controller.USE_CENTERED_OVERVIEW_AUTOFOCUS
+        controller.USE_CENTERED_OVERVIEW_AUTOFOCUS = True
+        try:
+            response = controller.generate_run_af_json(None, half_range_m=120e-6, step_m=15e-6)
+        finally:
+            controller.USE_CENTERED_OVERVIEW_AUTOFOCUS = saved
+        settings = response["AutoFocus"]["Settings"]["AutofocusSettings"]
+        self.assertAlmostEqual(settings["HalfRange"]["Value"], 120e-6)
+        self.assertAlmostEqual(settings["Step"]["Value"], 15e-6)
+
+
+class RemountRotationTests(unittest.TestCase):
+    def test_angle_rejected_match_needs_independent_confirmation(self):
+        controller.UI_PARAMS = {}
+        image = np.zeros((3200, 3200), dtype=np.uint8)
+        candidate = {
+            "top_left": (1100.0, 1600.0), "bottom_right": (1200.0, 600.0),
+            "new_rotation_deg": 315.0, "score": 112.0, "rotation_error_deg": 92.1,
+        }
+        # Rotation search lands on the same ROI within its 5 deg step: accepted.
+        confirmed = controller._rotation_search_confirms(
+            [candidate], (1130.0, 1580.0), (1230.0, 580.0), 312.0, image
+        )
+        self.assertIs(confirmed, candidate)
+        # Same angle but a different place, or same place but another angle: rejected.
+        self.assertIsNone(controller._rotation_search_confirms(
+            [candidate], (1700.0, 1600.0), (1800.0, 600.0), 315.0, image
+        ))
+        self.assertIsNone(controller._rotation_search_confirms(
+            [candidate], (1100.0, 1600.0), (1200.0, 600.0), 270.0, image
+        ))
+
+
+class OverviewPolarityTests(unittest.TestCase):
+    @staticmethod
+    def _bright_substrate_overview(dtype=np.uint8):
+        """Smooth bright substrate with a darker, textured section, like an inverted SEM view."""
+        rng = np.random.default_rng(7)
+        full = np.iinfo(dtype).max
+        image = np.full((1200, 1200), 0.78 * full, dtype=np.float32)
+        image += rng.normal(0.0, 0.01 * full, image.shape)
+        texture = cv2.GaussianBlur(rng.normal(0.0, 1.0, (1200, 1200)).astype(np.float32), (0, 0), 4)
+        texture /= texture.std()
+        section = np.zeros(image.shape, dtype=np.uint8)
+        cv2.fillPoly(section, [np.array([[150, 200], [900, 120], [1000, 1000], [250, 1100]])], 1)
+        image[section > 0] = (0.45 + 0.12 * texture[section > 0]) * full
+        return np.clip(image, 0, full).astype(dtype)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        controller.overview_polarity_path = os.path.join(self.tmp.name, "overview_polarity.json")
+        controller.UI_PARAMS = {"overview_polarity": "auto"}
+        self.logger = controller.Logger("polarity.log", self.tmp.name)
+
+    def test_inverted_view_is_kept_and_uninverted_grab_is_flipped(self):
+        bright = self._bright_substrate_overview()
+        kept = controller.decide_overview_polarity(bright, self.logger)
+        self.assertFalse(kept["invert"])
+        self.assertTrue(kept["confident"])
+
+        flipped = controller.decide_overview_polarity(controller.invert_intensity(bright), self.logger)
+        self.assertTrue(flipped["invert"])
+        self.assertTrue(flipped["confident"])
+
+    def test_inversion_preserves_uint16_and_round_trips(self):
+        bright = self._bright_substrate_overview(np.uint16)
+        inverted = controller.invert_intensity(bright)
+        self.assertEqual(inverted.dtype, np.uint16)
+        self.assertEqual(int(inverted[0, 0]), 65535 - int(bright[0, 0]))
+        np.testing.assert_array_equal(controller.invert_intensity(inverted), bright)
+        self.assertLess(controller.estimate_overview_polarity(inverted)["score"], -0.1)
+
+    def test_flat_frame_reuses_last_confident_decision(self):
+        bright = self._bright_substrate_overview()
+        controller.decide_overview_polarity(controller.invert_intensity(bright), self.logger)
+        flat = np.full((800, 800), 12, dtype=np.uint8)
+        decision = controller.decide_overview_polarity(flat, self.logger)
+        self.assertTrue(decision["invert"])
+        self.assertFalse(decision["confident"])
+
+    def test_manual_override_wins(self):
+        controller.UI_PARAMS = {"overview_polarity": "as_grabbed"}
+        dark = controller.invert_intensity(self._bright_substrate_overview())
+        self.assertFalse(controller.decide_overview_polarity(dark, self.logger)["invert"])
+
+    def test_uninverted_reference_and_template_are_flipped_together(self):
+        bright = self._bright_substrate_overview()
+        template = bright[400:600, 400:600].copy()
+        ref, tmpl = controller.ensure_reference_polarity(
+            controller.invert_intensity(bright), controller.invert_intensity(template),
+            "metadata_overview_1.npz", self.logger,
+        )
+        np.testing.assert_array_equal(ref, bright)
+        np.testing.assert_array_equal(tmpl, template)
+
+    def _rotated_tile_from_overview(self, overview):
+        """A 4x finer tile of an overview region, on black filler like a rotated DMS raster."""
+        region = overview[300:500, 350:550]
+        tile = cv2.resize(region, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+        tile = np.clip(tile, 1, 255).astype(np.uint8)
+        scan = np.zeros(tile.shape, dtype=np.uint8)
+        corners = cv2.boxPoints(((400, 400), (620, 520), 30)).astype(np.int32)
+        cv2.fillConvexPoly(scan, corners, 1)
+        tile[scan == 0] = 0
+        return tile, scan
+
+    def _tile_reference(self, overview):
+        overview_path = os.path.join(self.tmp.name, "overview_2.tif")
+        cv2.imwrite(overview_path, overview)
+        # Overview 600 um over 1200 px (0.5 um/px); tile 100 um over 800 px (0.125 um/px).
+        return {
+            "overview_path": overview_path,
+            "overview_fov_um": 600.0,
+            "overview_inverted_from_grab": False,
+            "roi_fov_um": 100.0,
+            "roi_pixel_count": 800,
+        }
+
+    def test_inverted_tile_content_keeps_filler_black(self):
+        tile, scan = self._rotated_tile_from_overview(self._bright_substrate_overview())
+        inverted = controller.invert_tile_content(tile.copy())
+        self.assertTrue(np.all(inverted[scan == 0] == 0))
+        inner = cv2.erode(scan, np.ones((3, 3), np.uint8)) > 0
+        np.testing.assert_array_equal(inverted[inner], 255 - tile[inner])
+
+    def test_tile_polarity_follows_the_overview_view(self):
+        overview = self._bright_substrate_overview()
+        reference = self._tile_reference(overview)
+        tile, _ = self._rotated_tile_from_overview(overview)
+
+        keep, _ = controller.decide_tile_polarity(tile, reference, self.logger)
+        self.assertFalse(keep)
+        # Even if the overview grab was inverted, the tile's own evidence wins.
+        flip, _ = controller.decide_tile_polarity(
+            controller.invert_tile_content(tile.copy()),
+            {**reference, "overview_inverted_from_grab": False},
+            self.logger,
+        )
+        self.assertTrue(flip)
+
+    def test_tile_check_falls_back_to_overview_decision(self):
+        reference = self._tile_reference(self._bright_substrate_overview())
+        reference["overview_path"] = os.path.join(self.tmp.name, "missing.tif")
+        reference["overview_inverted_from_grab"] = True
+        tile = np.full((400, 400), 90, dtype=np.uint8)
+        self.assertTrue(controller.decide_tile_polarity(tile, reference, self.logger)[0])
+
+
 class ProjectStateTests(unittest.TestCase):
     def test_rollback_from_one_quarantines_legacy_overview_zero(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -257,6 +498,34 @@ class ProjectStateTests(unittest.TestCase):
             self.assertIn(
                 "Aquired_ROI/section_00002/tile_00001.tif", report["moved"]
             )
+            self.assertEqual(next_section_number(project), 2)
+
+    def test_interrupted_section_restart_keeps_stage_position_and_counters(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            manager = ProjectManager(Path(temporary) / "data")
+            project = manager.active()
+            for section in (1, 2):
+                (project.overview / f"overview_{section}.tif").write_bytes(b"image")
+                (project.metadata / f"metadata_overview_{section}.tif.npz").write_bytes(b"metadata")
+                (project.metadata / f"cropped_overview_{section}.tif").write_bytes(b"crop")
+                write_section_manifest(project, section, "complete" if section == 1 else "prepared")
+            stage = project.state_file("last_stage_position.json")
+            stage.write_text('{"x_m": -0.04, "y_m": -0.02}', encoding="utf-8")
+            project.state_file("stig_counter.txt").write_text("3", encoding="utf-8")
+            project.state_file("section_context.json").write_text('{"section_number": 2}', encoding="utf-8")
+
+            report = discard_interrupted_section(project, 2)
+
+            self.assertFalse((project.metadata / "metadata_overview_2.tif.npz").exists())
+            self.assertFalse((project.metadata / "cropped_overview_2.tif").exists())
+            self.assertTrue((project.metadata / "metadata_overview_1.tif.npz").exists())
+            self.assertEqual(stage.read_text(encoding="utf-8"), '{"x_m": -0.04, "y_m": -0.02}')
+            self.assertEqual(project.state_file("stig_counter.txt").read_text(encoding="utf-8"), "3")
+            self.assertEqual(
+                json.loads(project.state_file("section_context.json").read_text(encoding="utf-8")),
+                {"active": False},
+            )
+            self.assertTrue(Path(report["trash_path"], "discard_report.json").exists())
             self.assertEqual(next_section_number(project), 2)
 
     def test_project_switch_is_blocked_during_prepared_section(self):
@@ -568,6 +837,14 @@ class StitchingTests(unittest.TestCase):
                     self.assertAlmostEqual(measured[0], 160.0, delta=1.5)
                     self.assertAlmostEqual(measured[1], 0.0, delta=1.5)
                     self.assertTrue(Path(registration["pairs"][0]["qa_path"]).exists())
+                    # The stage placement is 10 px off; the registered seam must match better.
+                    pair = registration["pairs"][0]
+                    self.assertGreater(pair["seam_ncc_final"], 0.95)
+                    self.assertGreater(pair["seam_ncc_final"], pair["seam_ncc_nominal"])
+                    summary = section_metrics.stitch_metrics_from_report(report)
+                    self.assertEqual(summary["pairs_accepted"], 1)
+                    self.assertAlmostEqual(summary["correction_px_max"], 10.0, delta=1.5)
+                    self.assertAlmostEqual(summary["correction_um_max"], 10.0, delta=1.5)
                     self.assertAlmostEqual(report["full_shape"][1], 400, delta=1)
                     self.assertEqual(tifffile.imread(output).dtype, np.uint16)
 
@@ -800,6 +1077,178 @@ class TiffViewerTests(unittest.TestCase):
 
             after = hashlib.sha256(path.read_bytes()).hexdigest()
             self.assertEqual(before, after)
+
+
+def _texture(shape, seed=3):
+    rng = np.random.default_rng(seed)
+    image = np.zeros(shape, dtype=np.uint8)
+    for _ in range(shape[0] * shape[1] // 400):
+        center = (int(rng.integers(0, shape[1])), int(rng.integers(0, shape[0])))
+        cv2.circle(image, center, int(rng.integers(2, 9)), int(rng.integers(40, 255)), -1)
+    return image
+
+
+class SectionMetricsTests(unittest.TestCase):
+    def test_focus_metric_drops_with_blur_and_ignores_rotated_filler(self):
+        tile = _texture((600, 600))
+        tile[tile == 0] = 1  # tissue never zero here, so the filler is exact
+        canvas = np.zeros((800, 800), dtype=np.uint8)
+        canvas[100:700, 100:700] = tile
+        sharp = section_metrics.focus_metrics(canvas)
+        blurred = section_metrics.focus_metrics(cv2.GaussianBlur(canvas, (0, 0), 2.5))
+        self.assertGreater(sharp["focus_lapvar"], 3 * blurred["focus_lapvar"])
+        self.assertGreater(sharp["focus_lapvar_norm"], blurred["focus_lapvar_norm"])
+        self.assertGreater(sharp["focus_brenner_norm"], blurred["focus_brenner_norm"])
+        # Content is 600x600 of 800x800 (0.5625) minus the edge erosion.
+        self.assertGreater(sharp["content_fraction"], 0.45)
+        self.assertLess(sharp["content_fraction"], 0.5625)
+
+    def test_zero_valued_tissue_inside_the_scan_counts_as_content(self):
+        canvas = np.zeros((640, 640), dtype=np.uint8)
+        canvas[64:576, 64:576] = 120
+        canvas[200:400, 200:400] = 0  # dark tissue, not filler
+        mask = section_metrics.content_mask(canvas)
+        self.assertTrue(mask[300, 300])
+        self.assertFalse(mask[10, 10])
+
+    def test_roi_alignment_reports_residual_shift_and_polarity(self):
+        reference = _texture((256, 256), seed=5)
+        shifted = np.roll(reference, (3, -4), axis=(0, 1))
+        metrics = section_metrics.roi_alignment_metrics(reference, shifted, um_per_px=0.25)
+        self.assertAlmostEqual(metrics["residual_dx_px"], -4.0, delta=0.5)
+        self.assertAlmostEqual(metrics["residual_dy_px"], 3.0, delta=0.5)
+        self.assertAlmostEqual(metrics["residual_shift_um"], 1.25, delta=0.15)
+        same = section_metrics.roi_alignment_metrics(reference, reference)
+        self.assertAlmostEqual(same["crop_ncc"], 1.0, places=5)
+        self.assertLess(same["residual_shift_px"], 0.5)
+        inverted = section_metrics.roi_alignment_metrics(255 - reference, reference)
+        self.assertTrue(inverted["crop_polarity_flipped"])
+        self.assertAlmostEqual(inverted["crop_ncc"], 1.0, places=5)
+
+    def test_roi_alignment_recovers_small_rotation_and_flags_no_peak(self):
+        reference = _texture((420, 300), seed=11)
+        matrix = cv2.getRotationMatrix2D((150, 210), 1.5, 1.0)
+        matrix[:, 2] += (3.0, -2.0)
+        turned = cv2.warpAffine(reference, matrix, (300, 420), borderMode=cv2.BORDER_REFLECT)
+        metrics = section_metrics.roi_alignment_metrics(reference, turned, um_per_px=0.25)
+        self.assertTrue(metrics["residual_reliable"])
+        # The correlation peak is flat in angle; ~0.2 deg is the method's precision.
+        self.assertAlmostEqual(abs(metrics["residual_rotation_deg"]), 1.5, delta=0.25)
+        self.assertLess(metrics["residual_shift_px"], 6.0)
+        unrelated = section_metrics.roi_alignment_metrics(reference, _texture((420, 300), seed=99))
+        self.assertFalse(unrelated["residual_reliable"])
+
+    def test_ransac_rmse_and_match_statistics(self):
+        src = np.float32([[0, 0], [10, 0], [0, 10], [10, 10]]).reshape(-1, 1, 2)
+        dst = src + np.float32([5, 2])
+        dst[3, 0, 0] += 3.0  # one 3 px outlier among the inliers
+        M = np.float64([[1, 0, 5], [0, 1, 2]])
+        rmse = controller.ransac_inlier_rmse_px(M, src, dst, np.ones((4, 1), np.uint8))
+        self.assertAlmostEqual(rmse, 1.5, places=5)
+        stats = controller.match_statistics(
+            {"Template Key Points": [1, 2], "Matches": [1], "Inlier Count": 1,
+             "Inlier Ratio": 1.0, "Inlier RMSE px": rmse, "Feature Detector": "SIFT"}
+        )
+        self.assertEqual(stats["keypoints_template"], 2)
+        self.assertEqual(stats["inliers"], 1)
+        self.assertEqual(stats["detector"], "SIFT")
+
+    def test_records_merge_into_one_row_per_section_and_rollback_purges(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project = ProjectManager(Path(temporary) / "data").active()
+            root = project.root
+            for section in (1, 2, 3):
+                write_section_manifest(
+                    project, section, "complete",
+                    prepared_at=f"2026-01-01T10:{section * 10:02d}:00",
+                    completed_at=f"2026-01-01T10:{section * 10 + 8:02d}:00",
+                )
+                section_metrics.record(
+                    root, section, "roi_tracking", status="accepted", inliers=100 + section,
+                    center_x_um=10.0 * section, center_y_um=0.0, rotation_deg=359.0 + section,
+                )
+            section_metrics.record(root, 2, "autofocus", status="failed", attempts=1, duration_s=12)
+            section_metrics.record(root, 2, "autofocus", status="success", attempts=2, duration_s=14)
+            for idx, value in enumerate((40.0, 60.0)):
+                section_metrics.record(root, 2, "tile", tile_index=idx, focus_lapvar=value)
+            report = {
+                "status": "complete", "created": "2026-01-01T10:30:00",
+                "completed": "2026-01-01T10:30:05", "pixels_per_um_x": 2.0,
+                "pixels_per_um_y": 2.0,
+                "registration": {
+                    "mode": "sift", "attempted_pairs": 2, "accepted_pairs": 1,
+                    "pairs": [
+                        {"status": "accepted", "correction_px": [3.0, 4.0],
+                         "accepted_matches": 50, "median_inlier_error_px": 1.2,
+                         "seam_ncc_nominal": 0.5, "seam_ncc_final": 0.9},
+                        {"status": "rejected", "seam_ncc_nominal": 0.4, "seam_ncc_final": 0.4},
+                    ],
+                },
+            }
+            (project.stitched / "section_00003.tif.json").write_text(json.dumps(report), encoding="utf-8")
+
+            rows = {row["section"]: row for row in section_metrics.build_rows(root)}
+            self.assertEqual(sorted(rows), [1, 2, 3])
+            self.assertEqual(rows[2]["af_status"], "success")
+            self.assertEqual(rows[2]["af_attempts"], 2)
+            self.assertAlmostEqual(rows[2]["tile_focus_lapvar_mean"], 50.0)
+            self.assertAlmostEqual(rows[2]["tile_focus_lapvar_cv"], 0.2)
+            self.assertAlmostEqual(rows[2]["roi_center_shift_um"], 10.0)
+            self.assertAlmostEqual(rows[2]["roi_rotation_change_deg"], 1.0)
+            self.assertAlmostEqual(rows[1]["acquisition_min"], 8.0)
+            self.assertAlmostEqual(rows[2]["cycle_min"], 10.0)
+            self.assertEqual(rows[3]["stitch_pairs_accepted"], 1)
+            self.assertAlmostEqual(rows[3]["stitch_acceptance_rate"], 0.5)
+            self.assertAlmostEqual(rows[3]["stitch_correction_um_max"], 2.5)
+            self.assertAlmostEqual(rows[3]["stitch_seam_ncc_mean"], 0.65)
+            csv_file = section_metrics.write_csv(root)
+            header = csv_file.read_text(encoding="utf-8").splitlines()[0].split(",")
+            self.assertEqual(header[:3], ["section", "status", "status_detail"])
+
+            report = rollback_from_section(project, 2)
+            remaining = {r["section_number"] for r in section_metrics.load_records(root)}
+            self.assertEqual(remaining, {1})
+            trashed = Path(report["trash_path"], "metrics", "section_metrics.jsonl")
+            self.assertTrue(trashed.exists())
+            self.assertFalse(section_metrics.csv_path(root).exists())
+
+    def test_backfill_parses_roi_tracking_and_autofocus_from_log(self):
+        log = "\n".join([
+            "[2026-01-01 10:00:00] [INFO] FOVO=800 um, FOVR=800 um, PIXELCO=3200",
+            "[2026-01-01 10:00:01] [INFO] Writing overview: project=p, section=5, source=x, "
+            "path=y, polarity=inverted from grab (auto).",
+            "[2026-01-01 10:00:02] [INFO] Match attempt 1/4 using metadata_overview_4.tif.npz",
+            "[2026-01-01 10:00:02] [INFO] Match pass: 180 deg pre-rotation off (row settings declare off).",
+            "[2026-01-01 10:00:03] [INFO] Features [8000][50000]",
+            "[2026-01-01 10:00:03] [INFO] Matches [600] via FLANN",
+            "[2026-01-01 10:00:04] [INFO] Accepted match: 180 deg pre-rotation off, 150 inliers "
+            "(ratio 0.250), ROI angle 2.00 deg from the previous section's.",
+            "[2026-01-01 10:00:05] [INFO] Accepted match from metadata_overview_4.tif.npz.",
+            "[2026-01-01 10:00:06] [INFO] Section manifest: project=p, section=5, status=prepared.",
+            "[2026-01-01 10:00:06] [INFO] Issuing autofocus command: offset=(1, 2) um",
+            "[2026-01-01 10:00:20] [INFO] Parsed previous_state='AutoFocus', "
+            "state_status='FinishedFailedState'",
+            "[2026-01-01 10:00:21] [INFO] Issuing autofocus command: offset=(1, 2) um",
+            "[2026-01-01 10:00:36] [INFO] Parsed previous_state='AutoFocus', "
+            "state_status='FinishedSuccessState'",
+        ])
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "logs.txt"
+            path.write_text(log, encoding="utf-8")
+            parsed = section_metrics.parse_log_metrics(path)
+        roi = parsed[5]["roi_tracking"]
+        self.assertEqual(roi["status"], "accepted")
+        self.assertEqual(roi["reference_section"], 4)
+        self.assertEqual(roi["inliers"], 150)
+        self.assertEqual(roi["matches"], 600)
+        self.assertEqual(roi["keypoints_template"], 8000)
+        self.assertFalse(roi["flip_180"])
+        self.assertTrue(roi["overview_inverted"])
+        self.assertEqual(roi["match_time_s"], 3.0)
+        af = parsed[5]["autofocus"]
+        self.assertEqual(af["status"], "success")
+        self.assertEqual(af["attempts"], 2)
+        self.assertEqual(af["duration_s"], 15.0)
 
 
 class ProtocolOutputTests(unittest.TestCase):

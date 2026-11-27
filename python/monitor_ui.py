@@ -5,6 +5,7 @@ from tkinter import simpledialog
 from PIL import Image, ImageTk
 import os
 import json
+from datetime import datetime
 import cv2
 import numpy as np
 import re
@@ -20,6 +21,34 @@ from project_management import (
     rollback_candidates,
     rollback_from_section,
 )
+
+ORCHESTRATION_LOG = r"C:\ProgramData\Fibics\Rhodium\logs\Rh.OrchestrationManager.log"
+
+
+def atlas_tuning_service_error(log_path=ORCHESTRATION_LOG, tail_bytes=2_000_000):
+    """
+    Describe an Atlas AutoFocus/AutoStig service left in its Error state, or "".
+    Rhodium only calls the controller back on Finished states, so a granule that ends in
+    Error (e.g. after an AtlasEngine access violation) stalls the run with no callback,
+    and every later request to that service is silently ignored until Atlas is restarted.
+    """
+    try:
+        with open(log_path, "rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, stream.tell() - tail_bytes))
+            text = stream.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    states = list(re.finditer(r"Granule (RhOrcAutofocus|RhOrcAutostig) state changed from \w+ to (\w+)", text))
+    if not states or states[-1].group(2) != "Error":
+        return ""
+    name = "AutoFocus" if states[-1].group(1) == "RhOrcAutofocus" else "AutoStig"
+    crashed = "Access violation" in text[max(0, states[-1].start() - 20000):]
+    return (
+        f"Atlas's {name} service is in an error state"
+        + (" after an Atlas Engine access violation (crash)" if crashed else "")
+    )
+
 
 PROJECT_MANAGER = ProjectManager()
 ACTIVE_PROJECT = PROJECT_MANAGER.active()
@@ -125,6 +154,52 @@ class PersistentMonitorUI:
         self.root.bind("<Down>", self.cycle_display_mode_down)
         self.root.bind("<Left>", self.cycle_section_left)
         self.root.bind("<Right>", self.cycle_section_right)
+        self.root.after(2000, self.check_instrument_watchdog)
+
+    def check_instrument_watchdog(self):
+        """Warn when Atlas has not returned from an AutoFocus/AutoStig command."""
+        message = ""
+        try:
+            path = ACTIVE_PROJECT.state_file("pending_instrument_command.json")
+            pending = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            if pending.get("active"):
+                waited_s = (datetime.now() - datetime.fromisoformat(pending["issued_at"])).total_seconds()
+                limit_s = 60.0 * float(self.params.get("instrument_callback_warn_minutes", 3.0))
+                if waited_s >= limit_s:
+                    service_error = atlas_tuning_service_error()
+                    if service_error:
+                        message = (
+                            f"Atlas has not returned from {pending['operation']} on section "
+                            f"{pending['section_number']} for {waited_s / 60.0:.0f} min. {service_error}: "
+                            "the step will never finish. Stop the run, close Atlas 5 completely "
+                            "(check AtlasEngine.exe is gone), restart it, then restart the sequence; "
+                            "the section is redone automatically."
+                        )
+                    else:
+                        message = (
+                            f"Atlas has not returned from {pending['operation']} on section "
+                            f"{pending['section_number']} for {waited_s / 60.0:.0f} min (normally under "
+                            "30 s): it is probably hung. Abort that step in Atlas, or restart the "
+                            "sequence; the section is redone automatically."
+                        )
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+        focus_message = ""
+        try:
+            alert_path = ACTIVE_PROJECT.state_file("focus_alert.json")
+            alert = json.loads(alert_path.read_text(encoding="utf-8")) if alert_path.exists() else {}
+            age_s = (datetime.now() - datetime.fromisoformat(alert["created"])).total_seconds()
+            if alert.get("active") and age_s < 2 * 3600:
+                focus_message = alert["message"]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+        if message:
+            self.watchdog_label.config(text=message, bg="#b00020", fg="white")
+        elif focus_message:
+            self.watchdog_label.config(text=focus_message, bg="#f2a900", fg="black")
+        else:
+            self.watchdog_label.config(text="", bg=self.watchdog_default_bg)
+        self.root.after(15000, self.check_instrument_watchdog)
 
     def refresh_data(self):
         self.section_count = self.detect_sections()
@@ -207,6 +282,11 @@ class PersistentMonitorUI:
             "rotation_search_angle_tolerance_deg": 35.0,
             "overview_exposure_check": True,
             "overview_exposure_min_ratio": 0.5,
+            "overview_polarity": "auto",
+            "overview_polarity_min_confidence": 0.1,
+            "tile_polarity_min_correlation": 0.5,
+            "tile_polarity_min_margin": 0.15,
+            "tile_polarity_work_um_per_px": 0.5,
             "beam_on_at_section_start": True,
             "beam_on_target_value": "On",
             "reference_override_for_section": 0,
@@ -271,6 +351,7 @@ class PersistentMonitorUI:
             self.params["row_flip_180"] = self.row_flip_180_var.get()
             self.params["auto_row_flip"] = self.auto_row_flip_var.get()
             self.params["matching_mode"] = self.matching_mode_var.get()
+            self.params["overview_polarity"] = self.overview_polarity_var.get()
             self.params["autofocus_policy"] = self.autofocus_policy_var.get()
             self.params["enable_stitching"] = self.enable_stitching_var.get()
             self.params["stitch_in_background"] = self.background_stitching_var.get()
@@ -414,6 +495,7 @@ class PersistentMonitorUI:
         self.stitch_mask_qa_var.set(bool(self.params.get("stitch_mask_qa", False)))
         self.feature_detector_var.set(self.params.get("feature_detector", "FAST_BRIEF"))
         self.matching_mode_var.set(self.params.get("matching_mode", "roi_template"))
+        self.overview_polarity_var.set(self.params.get("overview_polarity", "auto"))
         self.autofocus_policy_var.set(self.params.get("autofocus_policy", "external_overview_only"))
         selected_blend = self.params.get("stitch_blend", "priority")
         self.stitch_blend_var.set(selected_blend)
@@ -436,6 +518,12 @@ class PersistentMonitorUI:
             messagebox.showerror("Autofocus area", f"Could not reset the saved area: {e}")
 
     def setup_ui(self):
+        # Full-width banner for an AutoFocus/AutoStig step Atlas never returned from.
+        self.watchdog_label = tk.Label(self.root, text="", anchor="w", justify="left", padx=10,
+                                       wraplength=1550, font=("Segoe UI", 11, "bold"))
+        self.watchdog_label.pack(side=tk.TOP, fill=tk.X)
+        self.watchdog_default_bg = self.watchdog_label.cget("bg")
+
         # ---- Layout: Left Controls | Center Image | Right Controls ----
         def make_scrollable_panel(side):
             outer = tk.Frame(self.root, width=330)
@@ -609,6 +697,15 @@ class PersistentMonitorUI:
         matching_modes = ["roi_template", "full_overview", "template_then_overview"]
         ttk.OptionMenu(
             row_mm, self.matching_mode_var, self.matching_mode_var.get(), *matching_modes
+        ).pack(side=tk.RIGHT, fill="x", expand=True)
+
+        # Saved images use the inverted view (bright substrate); "auto" detects each grab's contrast.
+        row_op = ttk.Frame(misc_frame); row_op.pack(fill="x", pady=2)
+        ttk.Label(row_op, text="EM image polarity").pack(side=tk.LEFT)
+        self.overview_polarity_var = tk.StringVar(value=self.params.get("overview_polarity", "auto"))
+        ttk.OptionMenu(
+            row_op, self.overview_polarity_var, self.overview_polarity_var.get(),
+            "auto", "as_grabbed", "invert"
         ).pack(side=tk.RIGHT, fill="x", expand=True)
 
         # (If you want to hide these when 'Use Pyramids' is unchecked, you can later add a trace on the checkbox.)
